@@ -97,8 +97,9 @@ def test_sql_injection_params(client):
     assert client.get("/api/messages/' OR 1=1 --").status_code == 404
 
 
-def test_home_location_unreachable(client):
-    assert client.post("/api/settings", json={"store_root": "/proc/nope/x"}).status_code == 200
+def test_home_location_unreachable(client, tmp_path):
+    blocker = tmp_path / "afile"; blocker.write_text("x")  # a file where a folder is needed fails on every OS
+    assert client.post("/api/settings", json={"store_root": str(blocker / "x")}).status_code == 200
     assert client.post("/api/location/home").status_code == 400
 
 

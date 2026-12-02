@@ -59,8 +59,9 @@ def test_wrong_password_and_code(rclient, nas):
     assert away(rclient).status_code == 502
 
 
-def test_roots_and_unreachable_home_warns(rclient, nas):
-    rclient.cfg.update(store_root="/proc/nope/x")
+def test_roots_and_unreachable_home_warns(rclient, nas, tmp_path):
+    blocker = tmp_path / "afile"; blocker.write_text("x")
+    rclient.cfg.update(store_root=str(blocker / "x"))
     assert rclient.post("/api/location/home").status_code == 400  # warns, user can choose again
     nas.st["fs"]["/Shared/Mail"] = None
     assert away(rclient).status_code == 200
