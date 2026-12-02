@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1
+
+### Fixed
+- The installed Windows app failed to start (relative import in the frozen entry point). Found by the new installer smoke test; every earlier installer build was affected.
+- A crash in the windowed build now writes `error.log` in the settings folder.
+
 ## 0.3.0
 
 ### Added
