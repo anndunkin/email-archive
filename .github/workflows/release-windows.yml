@@ -37,10 +37,10 @@ jobs:
               Start-Sleep 1
               try { $info = Invoke-RestMethod http://127.0.0.1:8765/api/info -Headers @{"X-Requested-With"="emailarchive"} } catch {}
             }
-            if (-not $info) { throw "app did not start" }
+            if (-not $info) { if (Test-Path "$data\error.log") { Get-Content "$data\error.log" }; throw "app did not start (exited: $($p.HasExited))" }
             if ($info.version -ne $v) { throw "wrong version $($info.version)" }
-            $home = Invoke-RestMethod -Method Post http://127.0.0.1:8765/api/location/home -Headers @{"X-Requested-With"="emailarchive"}
-            if ($home.mode -ne "home") { throw "home location failed" }
+            $loc = Invoke-RestMethod -Method Post http://127.0.0.1:8765/api/location/home -Headers @{"X-Requested-With"="emailarchive"}
+            if ($loc.mode -ne "home") { throw "home location failed" }
             Stop-Process $p -Force; Start-Sleep 2
           }
           Write-Host "== fresh install"
