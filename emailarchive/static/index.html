@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Email Archive</title><link rel="stylesheet" href="/static/style.css"></head>
+<body>
+<header><h1>Email Archive</h1><nav id="tabs">
+<button data-tab="search" class="active">Search</button><button data-tab="import">Import</button>
+<button data-tab="files">Files</button><button data-tab="addresses">Address book</button>
+<button data-tab="settings">Settings</button></nav><span id="ver"></span></header>
+<main>
+<section id="tab-search">
+ <form id="sform"><input id="q" placeholder="Search subject, sender, body" autofocus>
+ <input id="sender" placeholder="Sender contains"><input id="dfrom" type="date" title="From"><input id="dto" type="date" title="To">
+ <label><input id="hasatt" type="checkbox"> Has attachments</label><button>Search</button></form>
+ <div id="count"></div><div class="split"><ul id="results"></ul><article id="reader">Select a message.</article></div>
+</section>
+<section id="tab-import" hidden>
+ <h2>Add a .pst file</h2>
+ <p>Messages already in the archive are skipped. Attachments are saved with their original names.</p>
+ <form id="pathform"><input id="pstpath" placeholder="Path to .pst (local, mapped drive, or \\nas\share\file.pst)" size="60"><button>Import from path</button></form>
+ <form id="upform"><input type="file" id="pstfile" accept=".pst"><button>Upload and import</button></form>
+ <pre id="jobstatus"></pre>
+</section>
+<section id="tab-files" hidden>
+ <h2>Archive files</h2><div id="crumb"></div>
+ <div class="actions"><button id="verify">Verify archive</button><button id="repair">Repair index</button></div>
+ <table id="filetable"></table><pre id="fileout"></pre>
+</section>
+<section id="tab-addresses" hidden>
+ <h2>Address book export</h2><p id="addrinfo"></p>
+ <p>Exports use the Address Book app's field names, so no column mapping is needed.</p>
+ <a class="btn" id="dl-csv" href="#">CSV</a> <a class="btn" id="dl-vcf" href="#">vCard</a>
+ <a class="btn" id="dl-json" href="#">JSON</a>
+ <h2>Writing reference</h2><p>Your own words from messages sent from your addresses (quoted text removed).</p>
+ <a class="btn" id="dl-style" href="#">Download my-emails.txt</a>
+</section>
+<section id="tab-settings" hidden>
+ <h2>Settings</h2>
+ <label>Archive file location (local folder, drive, or NAS share)<input id="storeroot" size="60"></label>
+ <label>My email addresses (one per line)<textarea id="myaddr" rows="4"></textarea></label>
+ <button id="savesettings">Save</button><p id="settingsmsg"></p>
+ <p>Search index: <code id="indexpath"></code> (kept local for speed).</p>
+ <p class="note">Changing the file location does not move existing files. Move the folder yourself, then point here and run Repair.</p>
+</section>
+</main><script src="/static/app.js"></script></body></html>

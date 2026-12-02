@@ -1,0 +1,10 @@
+services:
+  emailarchive:
+    build: .
+    ports: ["8765:8765"]
+    environment:
+      EMAILARCHIVE_TOKEN: "${EMAILARCHIVE_TOKEN:?set a long random token}"
+    volumes:
+      - ./config:/data/config        # search index and settings (keep on fast local disk)
+      - /volume1/emailarchive:/data/store   # NAS folder for messages and attachments
+      - /volume1/pst:/pst:ro         # folder holding .pst files to import

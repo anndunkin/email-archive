@@ -1,0 +1,24 @@
+name: Windows installer
+on:
+  push: {tags: ["v*"]}
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - run: pip install -r requirements.txt pyinstaller pytest httpx
+      - run: python -m pytest -q
+      - run: python -m PyInstaller packaging/emailarchive.spec --noconfirm
+      - run: choco install innosetup -y
+      - shell: pwsh
+        run: |
+          $v = python -c "import emailarchive; print(emailarchive.__version__)"
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=$v packaging\installer.iss
+      - uses: actions/upload-artifact@v4
+        with: {name: installer, path: dist-installer/*.exe}
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with: {files: "dist-installer/*.exe"}

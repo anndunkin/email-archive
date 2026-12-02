@@ -1,0 +1,20 @@
+*{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;color:#1d2433;background:#f6f7f9}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:8px 16px;background:#1d2d44;color:#fff}
+header h1{font-size:18px;margin:0}nav{display:flex;flex-wrap:wrap;gap:4px;flex:1}
+nav button{background:none;border:0;color:#cdd6e4;padding:6px 10px;cursor:pointer;border-radius:4px}
+nav button.active{background:#3e5c76;color:#fff}main{padding:16px;max-width:1300px;margin:auto}
+input,textarea,button,.btn{font:inherit;padding:6px 10px;margin:2px;border:1px solid #b9c0cc;border-radius:4px;background:#fff}
+button,.btn{cursor:pointer;background:#3e5c76;color:#fff;border-color:#3e5c76;text-decoration:none;display:inline-block}
+button.danger{background:#a4262c;border-color:#a4262c}label{display:block;margin:8px 0}label input,label textarea{display:block;width:100%;max-width:640px}
+.split{display:grid;grid-template-columns:minmax(260px,1fr) 2fr;gap:12px}
+@media(max-width:800px){.split{grid-template-columns:1fr}}
+#results{list-style:none;margin:0;padding:0;max-height:70vh;overflow:auto;background:#fff;border:1px solid #d5d9e0}
+#results li{padding:8px 10px;border-bottom:1px solid #eceef2;cursor:pointer}#results li:hover{background:#eef3f8}
+#results .meta{font-size:12px;color:#5a6577}#results .snip{font-size:13px}
+#reader{background:#fff;border:1px solid #d5d9e0;padding:12px;max-height:70vh;overflow:auto}
+#reader pre{white-space:pre-wrap;word-wrap:break-word;font:inherit}
+table{border-collapse:collapse;width:100%;background:#fff}td,th{border-bottom:1px solid #eceef2;padding:6px 8px;text-align:left}
+td.num{text-align:right}.actions{margin:8px 0}pre#jobstatus,pre#fileout{white-space:pre-wrap;overflow:auto;max-height:40vh}
+.note{color:#5a6577;font-size:13px}#ver{font-size:12px;color:#9fb0c8}
+dialog{max-width:min(520px,94vw);max-height:90vh;overflow:auto;border:1px solid #888;border-radius:6px}
+dialog .row{display:flex;gap:8px;justify-content:flex-end;position:sticky;bottom:0;background:#fff;padding-top:8px}

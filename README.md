@@ -1,0 +1,44 @@
+# Email Archive
+
+Searchable archive for old email held in `.pst` files. Python (FastAPI + SQLite FTS5) with a browser UI. Runs as a Windows desktop app or as a Docker service on a NAS. No PHP.
+
+**Current release: v0.1.0**
+
+## How it stores data
+- Search index (`index.db`) and settings live locally (`%APPDATA%\EmailArchive`) for speed.
+- Messages (`messages/<year>/<id>.json`) and attachments (`attachments/<original name>`) live in the store location, which can be any folder, mapped drive, UNC path (`\\nas\share\mail`) or Docker mount. Set it under Settings.
+- The files are the source of truth: Repair rebuilds the whole index from them.
+
+## Features
+- Import by path (best for large files on a NAS) or upload. Messages already archived are skipped, even across different PST files.
+- Attachments are saved with their original names in one folder; name clashes with different content become `name (2).ext`.
+- Search by text, sender, date range, attachments.
+- Files tab: browse the store, rename, move, delete (confirmation required), verify checksums, repair the index.
+- Address book tab: every email address from headers and bodies, plus US mailing addresses found in bodies, deduplicated. Export CSV/JSON using the field names of the [Address Book app](https://github.com/anndunkin/address-book) (no mapping needed) or vCard 3.0.
+- Writing reference: download the text of messages sent from your addresses (set them in Settings), quoted replies removed.
+
+## Run
+```
+pip install -r requirements.txt
+python -m emailarchive            # http://127.0.0.1:8765
+```
+NAS / Docker: `EMAILARCHIVE_TOKEN=<long random value> docker compose up -d` (edit the volume paths in `docker-compose.yml`). The server refuses to listen on a network address without a token. Put it behind HTTPS (reverse proxy) if reachable beyond your LAN.
+
+## Security
+Binds to localhost by default; bearer-token auth for network use; mutating requests need a custom header (CSRF); strict CSP, no inline script; all store paths validated against traversal; parameterized SQL and sanitized FTS queries; CSV formula-injection neutralized; destructive actions need confirmation. CI runs tests, `bandit` and `pip-audit`.
+
+## Known limits (v0.1.0)
+- Mailing-address detection is US-format only. Addresses in bodies are exported as separate entries, not attached to a person.
+- Password-protected PSTs, multi-location storage, EML/MBOX export and moving the whole archive root are not included yet.
+- Message bodies are stored as plain text (HTML converted); RTF-only bodies are not converted yet.
+- The Windows installer is built by the GitHub Actions workflow; it has not been run on Windows yet.
+
+## Development
+```
+pip install -r requirements-dev.txt
+python -m pytest -q
+```
+Test PSTs are public fixtures (see `tests/fixtures/NOTICE.md`).
+
+## License
+MIT

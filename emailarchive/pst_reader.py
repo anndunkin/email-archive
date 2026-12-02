@@ -1,0 +1,143 @@
+"""Read messages from .pst files using libpff (pypff). Read-only."""
+import email.utils
+import html
+import re
+from dataclasses import dataclass, field
+from email.parser import BytesHeaderParser
+from email.policy import default as default_policy
+from typing import Iterator, List, Optional
+
+import pypff
+
+
+@dataclass
+class RawAttachment:
+    name: str
+    data: bytes
+
+
+@dataclass
+class RawMessage:
+    folder: str
+    subject: str
+    sender_name: str
+    sender_email: str
+    date: str  # ISO-8601
+    message_id: str
+    recipients: List[tuple] = field(default_factory=list)  # (kind, name, email)
+    body: str = ""
+    attachments: List[RawAttachment] = field(default_factory=list)
+
+
+def _u16(b) -> str:
+    return b.decode("utf-16-le", "replace").rstrip("\x00") if b else ""
+
+
+def _text(b) -> str:
+    if not b:
+        return ""
+    for enc in ("utf-8", "cp1252"):
+        try:
+            return b.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return b.decode("utf-8", "replace")
+
+
+def html_to_text(h: str) -> str:
+    h = re.sub(r"(?is)<(script|style).*?</\1>", "", h)
+    h = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</tr>", "\n", h)
+    h = re.sub(r"(?s)<[^>]+>", "", h)
+    return re.sub(r"\n{3,}", "\n\n", html.unescape(h)).strip()
+
+
+def _recipients(m) -> list:
+    out = []
+    rec = m.recipients
+    if rec is None:
+        return out
+    kinds = {1: "to", 2: "cc", 3: "bcc"}
+    for i in range(rec.number_of_record_sets):
+        name = addr = ""
+        kind = "to"
+        for e in rec.get_record_set(i).entries:
+            if e.entry_type == 0x3001:
+                name = _u16(e.data)
+            elif e.entry_type == 0x39FE:
+                addr = _u16(e.data)
+            elif e.entry_type == 0x3003 and not addr:
+                v = _u16(e.data)
+                if "@" in v:
+                    addr = v
+            elif e.entry_type == 0x0C15 and e.data:
+                kind = kinds.get(int.from_bytes(e.data[:4], "little"), "to")
+        out.append((kind, name, addr.strip().lower()))
+    return out
+
+
+def _attachments(m) -> list:
+    out = []
+    for i in range(m.number_of_attachments):
+        a = m.get_attachment(i)
+        name = a.long_filename or ""
+        if not name and a.number_of_record_sets:
+            for e in a.get_record_set(0).entries:
+                if e.entry_type in (0x3707, 0x3704):
+                    name = _u16(e.data)
+                    break
+        size = a.size or 0
+        data = a.read_buffer(size) if size else b""
+        out.append(RawAttachment(name or f"attachment_{i + 1}", data or b""))
+    return out
+
+
+def _convert(m, folder: str) -> RawMessage:
+    headers = {}
+    raw_h = m.transport_headers
+    if raw_h:
+        try:
+            headers = BytesHeaderParser(policy=default_policy).parsebytes(
+                raw_h if isinstance(raw_h, bytes) else raw_h.encode("utf-8", "replace"))
+        except Exception:
+            headers = {}
+
+    def hdr(k):
+        try:
+            return str(headers.get(k, "") or "")
+        except Exception:
+            return ""
+
+    s_name, s_email = email.utils.parseaddr(hdr("From"))
+    s_name = s_name or (m.sender_name or "")
+    dt = m.delivery_time or m.client_submit_time
+    date = dt.isoformat() if dt else ""
+    body = _text(m.plain_text_body)
+    if not body.strip():
+        body = html_to_text(_text(m.html_body))
+    recs = _recipients(m)
+    if not recs and headers:
+        for kind in ("to", "cc"):
+            for n, a in email.utils.getaddresses([hdr(kind)]):
+                recs.append((kind, n, a.lower()))
+    return RawMessage(folder=folder, subject=m.subject or "", sender_name=s_name,
+                      sender_email=s_email.lower(), date=date,
+                      message_id=hdr("Message-ID").strip(), recipients=recs,
+                      body=body, attachments=_attachments(m))
+
+
+def read_pst(path: str) -> Iterator[RawMessage]:
+    f = pypff.file()
+    f.open(str(path))
+    try:
+        def walk(fo, prefix):
+            name = prefix + "/" + (fo.name or "") if prefix or fo.name else ""
+            for i in range(fo.number_of_sub_messages):
+                try:
+                    yield _convert(fo.get_sub_message(i), name)
+                except Exception as exc:  # keep going on a damaged message
+                    yield RawMessage(name, f"[unreadable message: {exc}]", "", "", "", "")
+            for j in range(fo.number_of_sub_folders):
+                yield from walk(fo.get_sub_folder(j), name)
+        yield from walk(f.get_root_folder(), "")
+    finally:
+        f.close()
