@@ -2,7 +2,7 @@ import os, sys, traceback
 from pathlib import Path
 
 try:
-    from .main import main
+    from emailarchive.main import main
     main()
 except SystemExit:
     raise
