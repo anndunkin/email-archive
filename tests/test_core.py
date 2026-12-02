@@ -23,7 +23,7 @@ def test_ingest_attachment_original_name(loaded):
 
 def test_duplicates_skipped_on_reimport_and_across_files(loaded, cfg):
     con, store, _ = loaded
-    again = ingest.ingest_pst(con, store, FX / "pstsdk-sample1.pst", cfg.my_addresses)
+    again = ingest.ingest_pst(con, store, FX / "pstsdk-sample1.pst", cfg.my_addresses, force=True)
     assert again["added"] == 0 and again["duplicates"] == 1
     other = ingest.ingest_pst(con, store, FX / "pstsdk-submessage.pst", cfg.my_addresses)
     assert con.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 1 + other["added"]
@@ -52,7 +52,7 @@ def test_search(loaded):
 def test_addresses_no_duplicates_and_export(cfg):
     con = db.connect(cfg.index_path); store = Store(cfg.store_root)
     ingest.ingest_pst(con, store, FX / "pstd-inline-cid.pst", cfg.my_addresses)
-    ingest.ingest_pst(con, store, FX / "pstd-inline-cid.pst", cfg.my_addresses)
+    ingest.ingest_pst(con, store, FX / "pstd-inline-cid.pst", cfg.my_addresses, force=True)
     emails = [r[0] for r in con.execute("SELECT email FROM addresses")]
     assert len(emails) == len(set(emails)) and "reader@example.test" in emails
     csv_text = addressbook.to_csv(con)

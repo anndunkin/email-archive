@@ -9,6 +9,9 @@ from typing import Iterator, List, Optional
 
 import pypff
 
+from .htmltext import html_to_text
+from .rtf import is_rtf, rtf_to_text
+
 
 @dataclass
 class RawAttachment:
@@ -26,6 +29,8 @@ class RawMessage:
     message_id: str
     recipients: List[tuple] = field(default_factory=list)  # (kind, name, email)
     body: str = ""
+    body_format: str = "plain"  # plain | html | rtf
+    body_rtf: str = ""  # original RTF, kept only when the text came from it
     attachments: List[RawAttachment] = field(default_factory=list)
 
 
@@ -42,13 +47,6 @@ def _text(b) -> str:
         except UnicodeDecodeError:
             continue
     return b.decode("utf-8", "replace")
-
-
-def html_to_text(h: str) -> str:
-    h = re.sub(r"(?is)<(script|style).*?</\1>", "", h)
-    h = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</tr>", "\n", h)
-    h = re.sub(r"(?s)<[^>]+>", "", h)
-    return re.sub(r"\n{3,}", "\n\n", html.unescape(h)).strip()
 
 
 def _recipients(m) -> list:
@@ -111,9 +109,17 @@ def _convert(m, folder: str) -> RawMessage:
     s_name = s_name or (m.sender_name or "")
     dt = m.delivery_time or m.client_submit_time
     date = dt.isoformat() if dt else ""
-    body = _text(m.plain_text_body)
+    body, fmt, rtf_src = _text(m.plain_text_body), "plain", ""
     if not body.strip():
-        body = html_to_text(_text(m.html_body))
+        body, fmt = html_to_text(_text(m.html_body)), "html"
+    if not body.strip():
+        raw_rtf = m.rtf_body
+        if is_rtf(raw_rtf):
+            try:
+                body, fmt = rtf_to_text(raw_rtf), "rtf"
+                rtf_src = raw_rtf.decode("latin-1")  # lossless round trip of the original bytes
+            except ValueError:
+                body, fmt, rtf_src = "", "plain", ""
     recs = _recipients(m)
     if not recs and headers:
         for kind in ("to", "cc"):
@@ -122,7 +128,7 @@ def _convert(m, folder: str) -> RawMessage:
     return RawMessage(folder=folder, subject=m.subject or "", sender_name=s_name,
                       sender_email=s_email.lower(), date=date,
                       message_id=hdr("Message-ID").strip(), recipients=recs,
-                      body=body, attachments=_attachments(m))
+                      body=body, body_format=fmt, body_rtf=rtf_src, attachments=_attachments(m))
 
 
 def read_pst(path: str) -> Iterator[RawMessage]:

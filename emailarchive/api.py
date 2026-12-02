@@ -76,13 +76,18 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
         return {"ok": True}
 
     # ---- ingest -------------------------------------------------------------------------
-    def run_job(job_id, pst_path, cleanup=None):
+    def run_job(job_id, pst_path, cleanup=None, force=False, display_name=None):
         con = db.connect(cfg.index_path)
         try:
-            jobs[job_id].update(status="running")
+            jobs[job_id].update(status="hashing")
             res = ingest.ingest_pst(con, Store(cfg.store_root), pst_path, cfg.my_addresses,
-                                    progress=lambda n: jobs[job_id].update(processed=n))
+                                    progress=lambda n: jobs[job_id].update(status="running", processed=n),
+                                    force=force, display_name=display_name)
             jobs[job_id].update(status="done", result=res)
+        except ingest.AlreadyIngested as dup:
+            src = dup.source
+            jobs[job_id].update(status="skipped", reason="This file was already ingested (identical content)",
+                                previously={k: src[k] for k in ("name", "imported_at", "total", "added")})
         except Exception as exc:
             traceback.print_exc()
             jobs[job_id].update(status="error", error=str(exc))
@@ -91,10 +96,10 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
             if cleanup:
                 shutil.rmtree(cleanup, ignore_errors=True)
 
-    def start(pst_path, cleanup=None):
+    def start(pst_path, cleanup=None, force=False, display_name=None):
         job_id = secrets.token_hex(6)
-        jobs[job_id] = {"status": "queued", "processed": 0, "file": Path(pst_path).name}
-        threading.Thread(target=run_job, args=(job_id, pst_path, cleanup), daemon=True).start()
+        jobs[job_id] = {"status": "queued", "processed": 0, "file": display_name or Path(pst_path).name}
+        threading.Thread(target=run_job, args=(job_id, pst_path, cleanup, force, display_name), daemon=True).start()
         return {"job": job_id}
 
     @app.post("/api/ingest/path")
@@ -102,10 +107,10 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
         p = Path(str(body.get("path", "")))
         if p.suffix.lower() != ".pst" or not p.is_file():
             raise HTTPException(400, "Path must be an existing .pst file")
-        return start(p)
+        return start(p, force=body.get("force") is True)
 
     @app.post("/api/ingest/upload")
-    async def ingest_upload(file: UploadFile):
+    async def ingest_upload(file: UploadFile, force: bool = False):
         if not (file.filename or "").lower().endswith(".pst"):
             raise HTTPException(400, "Only .pst files are accepted")
         tmp = Path(tempfile.mkdtemp(prefix="ea_"))
@@ -113,7 +118,36 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
         with open(dest, "wb") as out:
             while chunk := await file.read(1 << 20):
                 out.write(chunk)
-        return start(dest, cleanup=tmp)
+        return start(dest, cleanup=tmp, force=force, display_name=Path(file.filename).name)
+
+    @app.get("/api/sources")
+    def sources(con=Depends(get_con)):
+        return {"sources": ingest.list_sources(con)}
+
+    @app.post("/api/sources/check")
+    def check_sources(body: dict):
+        """Check a .pst file, or every .pst in a folder, against the files already ingested."""
+        p = Path(str(body.get("path", "")))
+        if p.is_dir():
+            paths = sorted(x for x in p.iterdir() if x.suffix.lower() == ".pst" and x.is_file())
+        elif p.suffix.lower() == ".pst" and p.is_file():
+            paths = [p]
+        else:
+            raise HTTPException(400, "Path must be a .pst file or a folder")
+        job_id = secrets.token_hex(6)
+        jobs[job_id] = {"status": "checking", "processed": 0, "total": len(paths)}
+
+        def run():
+            con = db.connect(cfg.index_path)
+            try:
+                res = ingest.check_files(con, paths, progress=lambda n: jobs[job_id].update(processed=n))
+                jobs[job_id].update(status="done", files=res)
+            except Exception as exc:
+                jobs[job_id].update(status="error", error=str(exc))
+            finally:
+                con.close()
+        threading.Thread(target=run, daemon=True).start()
+        return {"job": job_id}
 
     @app.get("/api/jobs/{job_id}")
     def job(job_id: str):

@@ -3,7 +3,7 @@ from pathlib import Path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY, path TEXT, imported_at TEXT,
-  total INTEGER, added INTEGER, duplicates INTEGER);
+  total INTEGER, added INTEGER, duplicates INTEGER, name TEXT, size INTEGER, sha256 TEXT, status TEXT);
 CREATE TABLE IF NOT EXISTS messages(
   id TEXT PRIMARY KEY,            -- content hash, also the stored file name
   message_id TEXT, subject TEXT, sender_name TEXT, sender_email TEXT,
@@ -26,4 +26,11 @@ def connect(path) -> sqlite3.Connection:
     con = sqlite3.connect(str(path), check_same_thread=False)
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
+    cols = {r[1] for r in con.execute("PRAGMA table_info(sources)")}
+    for col, typ in (("name", "TEXT"), ("size", "INTEGER"), ("sha256", "TEXT"), ("status", "TEXT")):
+        if col not in cols:  # upgrade from 0.1.0
+            con.execute(f"ALTER TABLE sources ADD COLUMN {col} {typ}")  # nosec B608 - fixed column names
+    con.execute("UPDATE sources SET status='complete' WHERE status IS NULL")
+    con.execute("UPDATE sources SET name = path WHERE name IS NULL")
+    con.commit()
     return con

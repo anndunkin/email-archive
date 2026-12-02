@@ -18,37 +18,104 @@ def msg_id_for(m: RawMessage) -> str:
     return hashlib.sha256(message_key(m).encode("utf-8", "replace")).hexdigest()[:32]
 
 
-def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None) -> dict:
-    pst_path = str(pst_path)
+class AlreadyIngested(Exception):
+    def __init__(self, source):
+        super().__init__("This file has already been ingested")
+        self.source = source
+
+
+def file_sha256(path, progress=None) -> str:
+    h = hashlib.sha256()
+    done = 0
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(8 << 20), b""):
+            h.update(chunk)
+            done += len(chunk)
+            if progress:
+                progress(done)
+    return h.hexdigest()
+
+
+def find_source(con, sha256: str):
+    """Return the completed import (as a dict) of a file with this content hash, if any."""
+    r = con.execute("SELECT * FROM sources WHERE sha256=? AND status='complete' ORDER BY id LIMIT 1", (sha256,)).fetchone()
+    return dict(r) if r else None
+
+
+def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, force=False, display_name=None,
+               hash_progress=None) -> dict:
+    """Import one PST. A file whose content hash was already imported is refused unless force=True.
+    Files are identified by content, so a renamed or copied PST is still recognised."""
+    p = Path(pst_path)
+    digest = file_sha256(p, hash_progress)
+    prior = find_source(con, digest)
+    if prior and not force:
+        raise AlreadyIngested(prior)
     mine = {a.lower() for a in my_addresses}
     total = added = dup = attached = 0
     now = dt.datetime.now().isoformat(timespec="seconds")
-    cur = con.execute("INSERT INTO sources(path, imported_at, total, added, duplicates) VALUES (?,?,0,0,0)", (pst_path, now))
+    cur = con.execute("INSERT INTO sources(path, name, size, sha256, status, imported_at, total, added, duplicates) "
+                      "VALUES (?,?,?,?,?,?,0,0,0)",
+                      (str(p), display_name or p.name, p.stat().st_size, digest, "running", now))
     source_id = cur.lastrowid
-    for m in read_pst(pst_path):
-        total += 1
-        mid = msg_id_for(m)
-        if con.execute("SELECT 1 FROM messages WHERE id=?", (mid,)).fetchone():
-            dup += 1
-            continue
-        atts = []
-        for a in m.attachments:
-            rel, digest = store.write_attachment(a.name, a.data)
-            atts.append({"orig_name": a.name, "rel_path": rel, "size": len(a.data), "sha256": digest})
-        attached += len(atts)
-        is_mine = int(m.sender_email in mine) if m.sender_email else 0
-        record = {"id": mid, "message_id": m.message_id, "subject": m.subject, "sender_name": m.sender_name,
-                  "sender_email": m.sender_email, "date": m.date, "folder": m.folder, "body": m.body,
-                  "recipients": [{"kind": k, "name": n, "email": e} for k, n, e in m.recipients],
-                  "attachments": atts, "is_mine": is_mine, "source": Path(pst_path).name}
-        rel = store.write_message(mid, m.date[:4], record)
-        index_record(con, record, rel, source_id)
-        added += 1
-        if progress:
-            progress(total)
-    con.execute("UPDATE sources SET total=?, added=?, duplicates=? WHERE id=?", (total, added, dup, source_id))
     con.commit()
-    return {"source_id": source_id, "total": total, "added": added, "duplicates": dup, "attachments": attached}
+    try:
+        for m in read_pst(str(p)):
+            total += 1
+            mid = msg_id_for(m)
+            if con.execute("SELECT 1 FROM messages WHERE id=?", (mid,)).fetchone():
+                dup += 1
+                continue
+            atts = []
+            for a in m.attachments:
+                rel, h = store.write_attachment(a.name, a.data)
+                atts.append({"orig_name": a.name, "rel_path": rel, "size": len(a.data), "sha256": h})
+            attached += len(atts)
+            is_mine = int(m.sender_email in mine) if m.sender_email else 0
+            record = {"id": mid, "message_id": m.message_id, "subject": m.subject, "sender_name": m.sender_name,
+                      "sender_email": m.sender_email, "date": m.date, "folder": m.folder, "body": m.body,
+                      "body_format": m.body_format, **({"body_rtf": m.body_rtf} if m.body_rtf else {}),
+                      "recipients": [{"kind": k, "name": n, "email": e} for k, n, e in m.recipients],
+                      "attachments": atts, "is_mine": is_mine, "source": p.name}
+            rel = store.write_message(mid, m.date[:4], record)
+            index_record(con, record, rel, source_id)
+            added += 1
+            if progress:
+                progress(total)
+    except Exception:
+        con.execute("UPDATE sources SET status='failed', total=?, added=?, duplicates=? WHERE id=?",
+                    (total, added, dup, source_id))
+        con.commit()
+        raise
+    con.execute("UPDATE sources SET status='complete', total=?, added=?, duplicates=? WHERE id=?",
+                (total, added, dup, source_id))
+    con.commit()
+    return {"source_id": source_id, "sha256": digest, "total": total, "added": added, "duplicates": dup,
+            "attachments": attached}
+
+
+def list_sources(con):
+    return [dict(r) for r in con.execute(
+        "SELECT id, name, path, size, sha256, status, imported_at, total, added, duplicates FROM sources ORDER BY id DESC")]
+
+
+def check_files(con, paths, progress=None):
+    """Report, for each PST path, whether identical content was already ingested."""
+    out = []
+    for i, p in enumerate(paths):
+        p = Path(p)
+        try:
+            d = file_sha256(p)
+        except OSError as e:
+            out.append({"name": p.name, "path": str(p), "error": str(e)}); continue
+        prior = find_source(con, d)
+        out.append({"name": p.name, "path": str(p), "size": p.stat().st_size, "sha256": d,
+                    "already_ingested": bool(prior),
+                    "ingested_as": prior["name"] if prior else None,
+                    "ingested_at": prior["imported_at"] if prior else None})
+        if progress:
+            progress(i + 1)
+    return out
 
 
 def index_record(con, r: dict, rel_path: str, source_id=None):

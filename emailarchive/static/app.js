@@ -36,7 +36,7 @@ function promptDialog(msg, value) {
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
   document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("active", x === b));
   document.querySelectorAll("main > section").forEach(s => s.hidden = s.id !== "tab-" + b.dataset.tab);
-  if (b.dataset.tab === "files") loadFiles(""); if (b.dataset.tab === "addresses") loadInfo(); if (b.dataset.tab === "settings") loadInfo();
+  if (b.dataset.tab === "import") loadSources(); if (b.dataset.tab === "files") loadFiles(""); if (b.dataset.tab === "addresses") loadInfo(); if (b.dataset.tab === "settings") loadInfo();
 });
 async function loadInfo() {
   const i = await api("/api/info");
@@ -73,18 +73,41 @@ async function openMsg(id) {
   m.attachments.forEach(a => r.append(el("div", {}, "📎 ", el("a", {href: "#", textContent: `${a.orig_name} (${fmtSize(a.size)})`,
     onclick: e => dl(e, "/api/attachments/download?path=" + encodeURIComponent(a.rel_path), a.rel_path.split("/").pop())}))));
 }
-async function runJob(r) {
+async function loadSources() {
+  const d = await api("/api/sources"), t = $("#sourcetable");
+  t.replaceChildren(el("tr", {}, ...["File", "Size", "Imported", "Messages", "New", "Duplicates", "Status"].map(h => el("th", {textContent: h}))));
+  if (!d.sources.length) t.append(el("tr", {}, el("td", {textContent: "Nothing ingested yet.", colSpan: 7})));
+  d.sources.forEach(x => t.append(el("tr", {}, el("td", {textContent: x.name, title: x.path + (x.sha256 ? "\nSHA-256 " + x.sha256 : "")}),
+    el("td", {className: "num", textContent: x.size ? fmtSize(x.size) : "?"}), el("td", {textContent: (x.imported_at || "").replace("T", " ")}),
+    el("td", {className: "num", textContent: x.total}), el("td", {className: "num", textContent: x.added}),
+    el("td", {className: "num", textContent: x.duplicates}), el("td", {textContent: x.status}))));
+}
+async function runJob(r, onDone) {
   const st = $("#jobstatus");
   const t = setInterval(async () => {
-    const j = await api("/api/jobs/" + r.job); st.textContent = JSON.stringify(j, null, 2);
-    if (j.status === "done" || j.status === "error") { clearInterval(t); loadInfo(); }
+    const j = await api("/api/jobs/" + r.job);
+    if (j.status === "skipped") st.textContent = `Skipped: ${j.file}\n${j.reason}.\nFirst imported ${j.previously.imported_at.replace("T", " ")} as ${j.previously.name} (${j.previously.total} messages). Tick the box above to import it again anyway.`;
+    else if (onDone) st.textContent = `${j.status}: ${j.processed || 0}/${j.total || "?"} file(s) checked`;
+    else st.textContent = JSON.stringify(j, null, 2);
+    if (["done", "error", "skipped"].includes(j.status)) { clearInterval(t); loadInfo(); loadSources(); if (onDone) onDone(j); }
   }, 1000);
 }
-$("#pathform").onsubmit = async e => { e.preventDefault(); try { runJob(await post("/api/ingest/path", {path: $("#pstpath").value})); } catch (x) { alert(x.message); } };
+$("#pathform").onsubmit = async e => { e.preventDefault(); try { runJob(await post("/api/ingest/path", {path: $("#pstpath").value, force: $("#force").checked})); } catch (x) { alert(x.message); } };
 $("#upform").onsubmit = async e => {
   e.preventDefault(); const f = $("#pstfile").files[0]; if (!f) return;
   const fd = new FormData(); fd.append("file", f);
-  try { runJob(await api("/api/ingest/upload", {method: "POST", body: fd})); } catch (x) { alert(x.message); }
+  try { runJob(await api("/api/ingest/upload?force=" + $("#force").checked, {method: "POST", body: fd})); } catch (x) { alert(x.message); }
+};
+$("#checkform").onsubmit = async e => {
+  e.preventDefault();
+  try {
+    runJob(await post("/api/sources/check", {path: $("#checkpath").value}), j => {
+      const t = $("#checktable");
+      t.replaceChildren(el("tr", {}, ...["File", "Size", "Already ingested?"].map(h => el("th", {textContent: h}))));
+      (j.files || []).forEach(f => t.append(el("tr", {}, el("td", {textContent: f.name}), el("td", {className: "num", textContent: f.size ? fmtSize(f.size) : ""}),
+        el("td", {textContent: f.error ? "Error: " + f.error : f.already_ingested ? `YES (as ${f.ingested_as}, ${String(f.ingested_at).slice(0, 10)})` : "No, new"}))));
+    });
+  } catch (x) { alert(x.message); }
 };
 async function loadFiles(path) {
   const d = await api("/api/files?path=" + encodeURIComponent(path));

@@ -7,7 +7,7 @@ from .conftest import FX
 def wait(client, job):
     for _ in range(100):
         j = client.get(f"/api/jobs/{job}").json()
-        if j["status"] in ("done", "error"):
+        if j["status"] in ("done", "error", "skipped"):
             return j
         time.sleep(0.1)
     raise AssertionError("job timeout")

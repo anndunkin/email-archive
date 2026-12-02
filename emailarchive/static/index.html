@@ -18,7 +18,14 @@
  <p>Messages already in the archive are skipped. Attachments are saved with their original names.</p>
  <form id="pathform"><input id="pstpath" placeholder="Path to .pst (local, mapped drive, or \\nas\share\file.pst)" size="60"><button>Import from path</button></form>
  <form id="upform"><input type="file" id="pstfile" accept=".pst"><button>Upload and import</button></form>
+ <label class="inline"><input type="checkbox" id="force"> Import again even if this exact file was already ingested</label>
  <pre id="jobstatus"></pre>
+ <h2>Check before you hand over files</h2>
+ <p>Enter a .pst file or a folder of .pst files to see which have already been ingested. Files are compared by content, so renamed copies are recognized.</p>
+ <form id="checkform"><input id="checkpath" placeholder="File or folder path" size="60"><button>Check</button></form>
+ <table id="checktable"></table>
+ <h2>Files already ingested</h2>
+ <table id="sourcetable"></table>
 </section>
 <section id="tab-files" hidden>
  <h2>Archive files</h2><div id="crumb"></div>
