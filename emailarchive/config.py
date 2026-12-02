@@ -21,6 +21,9 @@ class Config:
             "store_root": str(self.config_dir / "store"),
             "index_path": str(self.config_dir / "index.db"),
             "my_addresses": [],
+            "remote_link": "",       # UGREENlink ID or address, e.g. https://ug.link/yourid
+            "remote_username": "",
+            "remote_path": "",       # archive folder on the NAS as seen through the web file manager
         }
         if self.path.exists():
             self.data.update(json.loads(self.path.read_text(encoding="utf-8")))
@@ -41,6 +44,8 @@ class Config:
         for k, v in kw.items():
             if k in ("store_root", "index_path"):
                 v = str(v)
+            elif k in ("remote_link", "remote_username", "remote_path"):
+                v = str(v).strip()
             elif k == "my_addresses":
                 v = sorted({a.strip().lower() for a in v if a.strip()})
             else:

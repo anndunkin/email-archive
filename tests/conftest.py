@@ -18,4 +18,5 @@ def cfg(tmp_path):
 def client(cfg):
     c = TestClient(create_app(cfg, token=""))
     c.headers.update({"X-Requested-With": "emailarchive"})
+    assert c.post("/api/location/home").status_code == 200
     return c

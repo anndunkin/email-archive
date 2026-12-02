@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0
+
+### Added
+- Windows installer (Inno Setup, per-user, no admin needed). CI builds it, then silently installs, launches, repairs over the install and uninstalls it, checking that your data is kept.
+- Two archive locations: home (a folder, drive or SMB path) and away (your NAS through its UGREENlink address). On startup the app asks whether you are on your home network. If the chosen location cannot be reached it warns and asks again. "Search only" works without any file location.
+- Away mode signs in to UGOS with the username stored in settings plus a password and one-time code asked every session. Neither is ever written to disk.
+- Message reading and search come from the local index, so they work while the NAS is unreachable.
+- Browse of NAS shared folders to choose the archive folder.
+
+### Changed
+- Storage now sits behind a backend layer (local folder or UGOS web API). Verify refreshes folder listings so it never trusts a cache.
+- Windowed build no longer crashes without a console, and a second launch just opens the running instance.
+
+### Caveats
+- Away mode uses UGREEN's undocumented web file-manager API (same one the browser UI uses). A firmware update can break it. It needs an account that can sign in to the UGOS web UI (currently NASADMIN, an administrator). It was tested against a mock built from community documentation, not a real NAS.
+- Through the relay, big imports and verifies are slow. Deletes go to the NAS recycle bin. Sessions last about 25 minutes; a keepalive runs and the app asks you to sign in again if the NAS says the session ended.
+
 ## 0.2.0 - 2026-12-02
 - RTF support: messages whose only body is RTF (including RTF with encapsulated HTML) are converted to searchable text; the original RTF is kept in the stored message record. Parser is dependency-free, nesting- and size-bounded.
 - Ingested-file tracking: every import is recorded with name, path, size, SHA-256, date, and message counts. Files are identified by content, so renamed or copied PSTs are recognized and skipped (override with "Import again"). New "Files already ingested" list on the Import tab.

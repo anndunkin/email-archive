@@ -97,13 +97,15 @@ def test_sql_injection_params(client):
     assert client.get("/api/messages/' OR 1=1 --").status_code == 404
 
 
-def test_settings_unwritable(client):
-    assert client.post("/api/settings", json={"store_root": "/proc/nope/x"}).status_code == 400
+def test_home_location_unreachable(client):
+    assert client.post("/api/settings", json={"store_root": "/proc/nope/x"}).status_code == 200
+    assert client.post("/api/location/home").status_code == 400
 
 
 def test_settings_move_store_to_other_location(client, tmp_path):
     new = tmp_path / "other"
     assert client.post("/api/settings", json={"store_root": str(new)}).status_code == 200
+    assert client.post("/api/location/home").status_code == 200
     import_sample(client)
     assert (new / "attachments" / "leah_thumper.jpg").exists()
 

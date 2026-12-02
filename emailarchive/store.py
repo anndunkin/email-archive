@@ -1,7 +1,10 @@
 """File store: JSON per message plus a single attachments folder with original names.
-All paths handed in from outside are validated to stay inside the store root."""
-import hashlib, json, os, re
-from pathlib import Path
+Works on any backend (local/UNC folder or the remote UGOS API). Every relative path
+handed in from outside is validated here before it reaches a backend."""
+import hashlib, json, re
+from pathlib import PurePosixPath
+
+from .backends import BackendError, LocalBackend
 
 RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 
@@ -29,47 +32,52 @@ def sha256_bytes(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
 
 
-def sha256_file(p: Path) -> str:
-    h = hashlib.sha256()
-    with open(p, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def atomic_write(path: Path, data: bytes):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "wb") as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
-
-
 class Store:
-    def __init__(self, root):
-        self.root = Path(root)
-        self.root.mkdir(parents=True, exist_ok=True)
-        self.root = self.root.resolve()
-        (self.root / "messages").mkdir(exist_ok=True)
-        (self.root / "attachments").mkdir(exist_ok=True)
+    def __init__(self, backend):
+        if not hasattr(backend, "read"):  # a path was given: use a local folder
+            backend = LocalBackend(backend)
+        self.backend = backend
+        self.backend.mkdir("messages")
+        self.backend.mkdir("attachments")
 
-    def resolve(self, rel: str) -> Path:
-        """Resolve a store-relative path, refusing anything that escapes the root."""
-        if not rel or os.path.isabs(rel) or ".." in Path(rel.replace("\\", "/")).parts:
+    @property
+    def root(self):  # local backends only (used by tests and diagnostics)
+        return self.backend.root
+
+    def norm(self, rel: str) -> str:
+        """Validate a store-relative path; return it normalised."""
+        if not rel or not isinstance(rel, str) or rel.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", rel):
             raise StoreError("Invalid path")
-        p = (self.root / rel).resolve()
-        if self.root != p and self.root not in p.parents:
-            raise StoreError("Path escapes the archive store")
-        return p
+        parts = PurePosixPath(rel.replace("\\", "/")).parts
+        if ".." in parts or "" in parts or any("\x00" in p for p in parts):
+            raise StoreError("Invalid path")
+        return "/".join(parts)
 
-    def rel(self, p: Path) -> str:
-        return p.resolve().relative_to(self.root).as_posix()
+    # thin wrappers that translate backend errors
+    def _do(self, fn, *a):
+        try:
+            return fn(*a)
+        except BackendError as e:
+            if e.__class__.__name__ == "ReauthRequired":
+                raise
+            raise StoreError(str(e))
+
+    def refresh(self):
+        self.backend.refresh()
+
+    def exists(self, rel): return self._do(self.backend.exists, self.norm(rel))
+    def is_dir(self, rel): return self._do(self.backend.is_dir, self.norm(rel))
+    def read(self, rel): return self._do(self.backend.read, self.norm(rel))
+    def write(self, rel, data): return self._do(self.backend.write, self.norm(rel), data)
+    def delete(self, rel): return self._do(self.backend.delete, self.norm(rel))
+    def move(self, src, dst): return self._do(self.backend.move, self.norm(src), self.norm(dst))
+    def sha256(self, rel): return self._do(self.backend.sha256, self.norm(rel))
+    def listdir(self, rel=""): return self._do(self.backend.listdir, self.norm(rel) if rel else "")
+    def walk_files(self, rel=""): return self._do(lambda r: list(self.backend.walk_files(r)), self.norm(rel) if rel else "")
 
     def write_message(self, msg_id: str, year: str, record: dict) -> str:
         rel = f"messages/{year or 'unknown'}/{msg_id}.json"
-        atomic_write(self.resolve(rel), json.dumps(record, ensure_ascii=False, indent=1).encode("utf-8"))
+        self._do(self.backend.write, rel, json.dumps(record, ensure_ascii=False, indent=1).encode("utf-8"))
         return rel
 
     def write_attachment(self, name: str, data: bytes):
@@ -83,10 +91,10 @@ class Store:
         n = 1
         while True:
             cand = name if n == 1 else f"{stem} ({n}){'.' + ext if ext else ''}"
-            p = self.root / "attachments" / cand
-            if not p.exists():
-                atomic_write(p, data)
-                return self.rel(p), digest
-            if sha256_file(p) == digest:
-                return self.rel(p), digest
+            rel = f"attachments/{cand}"
+            if not self._do(self.backend.exists, rel):
+                self._do(self.backend.write, rel, data)
+                return rel, digest
+            if self._do(self.backend.sha256, rel) == digest:
+                return rel, digest
             n += 1

@@ -7,8 +7,50 @@ async function api(path, opts = {}) {
   let r = await fetch(path, opts);
   if (r.status === 401) { token = prompt("Access token:") || ""; sessionStorage.setItem("ea_token", token); return api(path, opts); }
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.detail || r.statusText);
+  const det = data.detail;
+  if (!r.ok && det && typeof det === "object" && ["no_location", "reauth"].includes(det.code) && !opts._retried) {
+    opts._retried = true;
+    if (await chooseLocation(det.code === "reauth" ? "Your NAS sign-in expired. Please sign in again." : "")) return api(path, opts);
+    throw new Error("No archive location is connected. Searching and reading still work.");
+  }
+  if (!r.ok) throw new Error((det && det.message) || det || r.statusText);
   return data;
+}
+let locDialog = null;
+function chooseLocation(note) {
+  if (locDialog) return locDialog;
+  locDialog = new Promise(async resolve => {
+    const info = await fetch("/api/info", {headers: {"X-Requested-With": "emailarchive", ...(token ? {Authorization: "Bearer " + token} : {})}}).then(r => r.json());
+    const d = el("dialog"), msg = el("p", {className: "warn", textContent: note || ""});
+    const finish = ok => { d.close(); d.remove(); locDialog = null; loadInfo().catch(() => {}); resolve(ok); };
+    const home = async () => {
+      msg.textContent = "Checking the home location…";
+      try { await post("/api/location/home", {}); finish(true); }
+      catch (x) { msg.textContent = "Warning: " + x.message + " Choose again, or fix the path in Settings."; ask(); }
+    };
+    const ask = () => d.replaceChildren(el("h3", {textContent: "Are you on your home network?"}),
+      el("p", {textContent: "Home: files are read from " + info.store_root + ". Away: files are reached through your UGREENlink."}), msg,
+      el("div", {className: "row"}, el("button", {textContent: "Search only", onclick: () => finish(false)}),
+        el("button", {textContent: "No, I am away", onclick: away}), el("button", {textContent: "Yes, at home", onclick: home})));
+    const away = () => {
+      const r = info.remote || {};
+      if (!r.link || !r.username || !r.path) { msg.textContent = "Warning: set the UGREENlink address, username and NAS folder in Settings first."; ask(); return; }
+      const pw = el("input", {type: "password", autocomplete: "off"}), otp = el("input", {inputMode: "numeric", autocomplete: "one-time-code"});
+      msg.textContent = note || "";
+      const go = async () => {
+        msg.textContent = "Signing in through " + r.link + "… (can take a few seconds)";
+        try { await post("/api/location/away", {password: pw.value, otp: otp.value}); pw.value = ""; otp.value = ""; finish(true); }
+        catch (x) { pw.value = ""; otp.value = ""; msg.textContent = "Warning: " + x.message + " Choose again."; ask(); }
+      };
+      d.replaceChildren(el("h3", {textContent: "Sign in to your NAS"}), el("p", {className: "note", textContent: `User ${r.username} · folder ${r.path}. Your password and one-time code are used once and never saved.`}),
+        el("label", {}, "Password", pw), el("label", {}, "One-time code", otp), msg,
+        el("div", {className: "row"}, el("button", {textContent: "Back", onclick: () => { msg.textContent = ""; ask(); }}), el("button", {textContent: "Sign in", onclick: go})));
+      pw.focus();
+    };
+    d.addEventListener("cancel", e => { e.preventDefault(); finish(false); });
+    document.body.append(d); ask(); d.showModal();
+  });
+  return locDialog;
 }
 const post = (p, body) => api(p, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
 function el(tag, props = {}, ...kids) {
@@ -41,6 +83,8 @@ document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
 async function loadInfo() {
   const i = await api("/api/info");
   $("#ver").textContent = `v${i.version} · ${i.messages} messages`;
+  $("#loc").textContent = i.location.connected ? (i.location.mode === "home" ? "Home: " : "Away: ") + i.location.where : "No file location";
+  $("#remlink").value = i.remote.link; $("#remuser").value = i.remote.username; $("#rempath").value = i.remote.path;
   $("#addrinfo").textContent = `${i.addresses} email addresses and ${i.postal} mailing addresses collected (no duplicates).`;
   $("#storeroot").value = i.store_root; $("#indexpath").textContent = i.index_path; $("#myaddr").value = i.my_addresses.join("\n");
   for (const [id, f] of [["csv", "csv"], ["vcf", "vcf"], ["json", "json"]]) $("#dl-" + id).onclick = e => dl(e, `/api/export/addresses.${f}`, `addresses.${f}`);
@@ -130,7 +174,17 @@ $("#repair").onclick = async () => {
   if (await confirmDialog("Rebuild the search index from the files in the archive? Files are not changed.")) $("#fileout").textContent = JSON.stringify(await post("/api/files/repair", {confirm: true}), null, 2);
 };
 $("#savesettings").onclick = async () => {
-  try { await post("/api/settings", {store_root: $("#storeroot").value, my_addresses: $("#myaddr").value.split("\n")}); $("#settingsmsg").textContent = "Saved."; loadInfo(); }
+  try { await post("/api/settings", {store_root: $("#storeroot").value, remote_link: $("#remlink").value, remote_username: $("#remuser").value, remote_path: $("#rempath").value, my_addresses: $("#myaddr").value.split("\n")}); $("#settingsmsg").textContent = "Saved."; loadInfo(); }
   catch (x) { $("#settingsmsg").textContent = x.message; }
 };
-loadInfo().catch(() => {});
+$("#changeloc").onclick = () => chooseLocation("");
+$("#browseroots").onclick = async () => {
+  try {
+    const d = await api("/api/remote/roots");
+    const dlg = el("dialog", {}, el("p", {textContent: "Pick the NAS folder to hold the archive (you can add a subfolder in the box afterwards)."}),
+      ...d.roots.map(r => el("div", {}, el("button", {textContent: r.path, onclick: () => { $("#rempath").value = r.path + "/EmailArchive"; dlg.close(); dlg.remove(); }}))),
+      el("div", {className: "row"}, el("button", {textContent: "Close", onclick: () => { dlg.close(); dlg.remove(); }})));
+    document.body.append(dlg); dlg.showModal();
+  } catch (x) { $("#settingsmsg").textContent = "Connect in away mode first: " + x.message; }
+};
+loadInfo().then(i => { if (!i.location.connected) chooseLocation(""); }).catch(() => {});

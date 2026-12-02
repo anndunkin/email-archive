@@ -29,7 +29,20 @@ NAS / Docker: `EMAILARCHIVE_TOKEN=<long random value> docker compose up -d` (edi
 ## Security
 Binds to localhost by default; bearer-token auth for network use; mutating requests need a custom header (CSRF); strict CSP, no inline script; all store paths validated against traversal; parameterized SQL and sanitized FTS queries; CSV formula-injection neutralized; destructive actions need confirmation. CI runs tests, `bandit` and `pip-audit`.
 
-## Known limits (v0.2.0)
+## Home and away NAS access (v0.3.0)
+Settings hold two locations. Home is a folder, drive or SMB path. Away is your UGREENlink address
+(for example `https://ug.link/yourid`), the NAS username, and the folder on the NAS. At startup the app asks
+whether you are on your home network. Away mode asks for your password and one-time code each session and never
+stores them. If the chosen location is unreachable, the app warns and asks again.
+
+Away mode uses UGREEN's unofficial web file-manager API through the relay. It is slower, can break with a firmware
+update, and needs an account allowed to use the UGOS web UI. A WebDAV option is planned as the sturdier route.
+
+## Install on Windows
+Download `EmailArchiveSetup-<version>.exe` from the Releases page and run it (no administrator rights needed).
+Uninstalling keeps your index and settings.
+
+## Known limits (v0.3.0)
 - Mailing-address detection is US-format only. Addresses in bodies are exported as separate entries, not attached to a person.
 - Password-protected PSTs, multi-location storage, EML/MBOX export and moving the whole archive root are not included yet.
 - Message bodies are stored as plain text (HTML and RTF converted). Inline images and RTF formatting are not rendered.

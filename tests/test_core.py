@@ -97,7 +97,7 @@ def test_store_blocks_traversal(cfg):
     s = Store(cfg.store_root)
     for bad in ["../x", "/etc/passwd", "attachments/../../x", "", "C:\\x\\..\\..\\y"]:
         with pytest.raises(StoreError):
-            s.resolve(bad)
+            s.norm(bad)
 
 
 def test_file_management(loaded):

@@ -2,6 +2,8 @@ name: Windows installer
 on:
   push: {tags: ["v*"]}
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: windows-latest
@@ -13,10 +15,50 @@ jobs:
       - run: python -m pytest -q
       - run: python -m PyInstaller packaging/emailarchive.spec --noconfirm
       - run: choco install innosetup -y
-      - shell: pwsh
+      - name: Build installer
+        shell: pwsh
         run: |
           $v = python -c "import emailarchive; print(emailarchive.__version__)"
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=$v packaging\installer.iss
+          if (-not (Test-Path "dist-installer\EmailArchiveSetup-$v.exe")) { throw "installer missing" }
+      - name: Install, run, upgrade, uninstall smoke test
+        shell: pwsh
+        run: |
+          $v = python -c "import emailarchive; print(emailarchive.__version__)"
+          $setup = (Resolve-Path "dist-installer\EmailArchiveSetup-$v.exe").Path
+          $dir = Join-Path $env:RUNNER_TEMP "EA"
+          $data = Join-Path $env:RUNNER_TEMP "EAdata"
+          New-Item -ItemType Directory -Force $data | Out-Null
+          $env:EMAILARCHIVE_HOME = $data
+          function Start-App {
+            $p = Start-Process "$dir\EmailArchive.exe" -ArgumentList "--no-browser" -PassThru
+            $info = $null
+            for ($i = 0; $i -lt 60 -and -not $info; $i++) {
+              Start-Sleep 1
+              try { $info = Invoke-RestMethod http://127.0.0.1:8765/api/info -Headers @{"X-Requested-With"="emailarchive"} } catch {}
+            }
+            if (-not $info) { throw "app did not start" }
+            if ($info.version -ne $v) { throw "wrong version $($info.version)" }
+            $home = Invoke-RestMethod -Method Post http://127.0.0.1:8765/api/location/home -Headers @{"X-Requested-With"="emailarchive"}
+            if ($home.mode -ne "home") { throw "home location failed" }
+            Stop-Process $p -Force; Start-Sleep 2
+          }
+          Write-Host "== fresh install"
+          Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=`"$dir`"" -Wait
+          if (-not (Test-Path "$dir\EmailArchive.exe")) { throw "exe not installed" }
+          Start-App
+          Set-Content "$data\keepme.txt" "user data"
+          Write-Host "== upgrade / repair over the existing install"
+          Remove-Item "$dir\EmailArchive.exe" -Force   # simulate damage; installer must restore it
+          Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=`"$dir`"" -Wait
+          if (-not (Test-Path "$dir\EmailArchive.exe")) { throw "repair did not restore exe" }
+          Start-App
+          Write-Host "== uninstall"
+          Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          Start-Sleep 3
+          if (Test-Path "$dir\EmailArchive.exe") { throw "uninstall left the exe" }
+          if (-not (Test-Path "$data\keepme.txt")) { throw "uninstall removed user data" }
+          Write-Host "installer smoke test passed"
       - uses: actions/upload-artifact@v4
         with: {name: installer, path: dist-installer/*.exe}
       - if: startsWith(github.ref, 'refs/tags/')

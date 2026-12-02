@@ -1,11 +1,13 @@
 import json, os, secrets, shutil, tempfile, threading, traceback
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, addressbook, db, files, ingest, search as search_mod, style
+from . import __version__, addressbook, db, files, ingest, search as search_mod, style, ugos
+from .backends import BackendError, LocalBackend, ReauthRequired
 from .config import Config
 from .store import Store, StoreError
 
@@ -27,8 +29,27 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
         finally:
             con.close()
 
+    state = {"backend": None, "store": None, "mode": None}
+
     def get_store():
-        return Store(cfg.store_root)
+        if state["store"] is None:
+            raise HTTPException(409, detail={"code": "no_location", "message": "Choose where the archive files are (home network or away)."})
+        return state["store"]
+
+    def _attach(backend, mode):
+        old = state["backend"]
+        if old is not None and hasattr(old, "close"):
+            old.close()
+        state.update(backend=backend, store=Store(backend), mode=mode)
+
+    def _remote_base():
+        override = os.environ.get("EMAILARCHIVE_REMOTE_BASE_URL")
+        if override:
+            return override
+        return ugos.resolve_base_url(ugos.alias_from_link(cfg.data.get("remote_link", "")))
+
+    if os.environ.get("EMAILARCHIVE_AUTOCONNECT") == "home":  # server running on the NAS itself
+        _attach(LocalBackend(cfg.store_root), "home")
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -45,6 +66,14 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
         resp.headers["Cache-Control"] = "no-store"
         return resp
 
+    @app.exception_handler(ReauthRequired)
+    async def reauth(request, exc):
+        return JSONResponse({"detail": {"code": "reauth", "message": str(exc)}}, status_code=423)
+
+    @app.exception_handler(BackendError)
+    async def backend_error(request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=502)
+
     @app.exception_handler(StoreError)
     async def store_error(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=400)
@@ -54,33 +83,79 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
         c = lambda t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]  # nosec B608 - fixed table names
         return {"version": __version__, "messages": c("messages"), "attachments": c("attachments"),
                 "addresses": c("addresses"), "postal": c("postal"), "store_root": str(cfg.store_root),
-                "index_path": str(cfg.index_path), "my_addresses": cfg.my_addresses, "auth_required": bool(token)}
+                "index_path": str(cfg.index_path), "my_addresses": cfg.my_addresses, "auth_required": bool(token),
+                "location": {"connected": state["store"] is not None, "mode": state["mode"],
+                             "where": state["backend"].describe() if state["backend"] else ""},
+                "remote": {"link": cfg.data.get("remote_link", ""), "username": cfg.data.get("remote_username", ""),
+                           "path": cfg.data.get("remote_path", "")}}
 
     @app.post("/api/settings")
     def settings(body: dict):
         kw = {}
         if "store_root" in body:
-            p = Path(str(body["store_root"]))
-            if not str(p).strip():
-                raise HTTPException(400, "store_root is empty")
-            try:
-                p.mkdir(parents=True, exist_ok=True)
-                probe = p / ".write_test"
-                probe.write_text("ok"); probe.unlink()
-            except OSError as e:
-                raise HTTPException(400, f"Cannot write to that location: {e}")
-            kw["store_root"] = p
+            if not str(body["store_root"]).strip():
+                raise HTTPException(400, "The home location is empty")
+            kw["store_root"] = str(body["store_root"]).strip()
         if "my_addresses" in body and isinstance(body["my_addresses"], list):
             kw["my_addresses"] = [str(a) for a in body["my_addresses"]]
+        for k in ("remote_link", "remote_username", "remote_path"):
+            if k in body:
+                kw[k] = str(body[k])
+        if kw.get("remote_link"):
+            ugos.alias_from_link(kw["remote_link"])  # validates; raises a 502-mapped error otherwise
         cfg.update(**kw)
         return {"ok": True}
 
+    # ---- archive location: home network or away ----------------------------------------
+    @app.post("/api/location/home")
+    def location_home():
+        try:
+            backend = LocalBackend(cfg.store_root)
+            backend.check()
+        except (OSError, BackendError) as e:
+            raise HTTPException(400, f"The home location is not reachable: {e}")
+        _attach(backend, "home")
+        return {"mode": "home", "where": backend.describe()}
+
+    @app.post("/api/location/away")
+    def location_away(body: dict):
+        link, user, path = (cfg.data.get(k, "") for k in ("remote_link", "remote_username", "remote_path"))
+        if not (link and user and path):
+            raise HTTPException(400, "Set the UGREENlink address, username and NAS folder in Settings first")
+        password, otp = str(body.get("password", "")), str(body.get("otp", ""))
+        if not password:
+            raise HTTPException(400, "Enter your NAS password")
+        backend = ugos.UgosBackend(_remote_base(), path)
+        try:
+            backend.login(user, password, otp)
+            backend.check()
+        except Exception:
+            backend.close()
+            raise
+        _attach(backend, "away")
+        return {"mode": "away", "where": backend.describe()}
+
+    @app.post("/api/location/disconnect")
+    def location_disconnect():
+        old = state["backend"]
+        if old is not None and hasattr(old, "close"):
+            old.close()
+        state.update(backend=None, store=None, mode=None)
+        return {"ok": True}
+
+    @app.get("/api/remote/roots")
+    def remote_roots():
+        b = state["backend"]
+        if not isinstance(b, ugos.UgosBackend):
+            raise HTTPException(409, "Connect to the NAS in away mode first")
+        return {"roots": b.roots()}
+
     # ---- ingest -------------------------------------------------------------------------
-    def run_job(job_id, pst_path, cleanup=None, force=False, display_name=None):
+    def run_job(job_id, pst_path, store, cleanup=None, force=False, display_name=None):
         con = db.connect(cfg.index_path)
         try:
             jobs[job_id].update(status="hashing")
-            res = ingest.ingest_pst(con, Store(cfg.store_root), pst_path, cfg.my_addresses,
+            res = ingest.ingest_pst(con, store, pst_path, cfg.my_addresses,
                                     progress=lambda n: jobs[job_id].update(status="running", processed=n),
                                     force=force, display_name=display_name)
             jobs[job_id].update(status="done", result=res)
@@ -97,9 +172,10 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
                 shutil.rmtree(cleanup, ignore_errors=True)
 
     def start(pst_path, cleanup=None, force=False, display_name=None):
+        store = get_store()
         job_id = secrets.token_hex(6)
         jobs[job_id] = {"status": "queued", "processed": 0, "file": display_name or Path(pst_path).name}
-        threading.Thread(target=run_job, args=(job_id, pst_path, cleanup, force, display_name), daemon=True).start()
+        threading.Thread(target=run_job, args=(job_id, pst_path, store, cleanup, force, display_name), daemon=True).start()
         return {"job": job_id}
 
     @app.post("/api/ingest/path")
@@ -163,17 +239,23 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
 
     @app.get("/api/messages/{msg_id}")
     def message(msg_id: str, con=Depends(get_con)):
-        row = con.execute("SELECT rel_path FROM messages WHERE id=?", (msg_id,)).fetchone()
+        """Served from the local index so reading works even when the NAS is unreachable."""
+        row = con.execute("SELECT * FROM messages WHERE id=?", (msg_id,)).fetchone()
         if not row:
             raise HTTPException(404, "Not found")
-        return json.loads(get_store().resolve(row["rel_path"]).read_text(encoding="utf-8"))
+        rec = [dict(r) for r in con.execute("SELECT kind, name, email FROM recipients WHERE msg_id=?", (msg_id,))]
+        att = [dict(r) for r in con.execute("SELECT orig_name, rel_path, size, sha256 FROM attachments WHERE msg_id=?", (msg_id,))]
+        return {k: row[k] for k in ("id", "message_id", "subject", "sender_name", "sender_email", "date", "folder", "body")} | \
+               {"recipients": rec, "attachments": att}
 
     @app.get("/api/attachments/download")
     def download(path: str, con=Depends(get_con)):
         if not con.execute("SELECT 1 FROM attachments WHERE rel_path=?", (path,)).fetchone():
             raise HTTPException(404, "Not found")
-        p = get_store().resolve(path)
-        return FileResponse(p, filename=p.name, media_type="application/octet-stream")
+        store = get_store()
+        name = store.norm(path).rsplit("/", 1)[-1]
+        return Response(store.read(path), media_type="application/octet-stream",
+                        headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(name)})
 
     # ---- file management ----------------------------------------------------------------
     @app.get("/api/files")

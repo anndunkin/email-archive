@@ -1,4 +1,4 @@
-import argparse, os, sys, threading, webbrowser
+import argparse, os, socket, sys, threading, webbrowser
 
 import uvicorn
 
@@ -15,9 +15,16 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.host not in ("127.0.0.1", "localhost", "::1") and not os.environ.get("EMAILARCHIVE_TOKEN"):
         sys.exit("Refusing to listen on a network address without EMAILARCHIVE_TOKEN set.")
+    if getattr(sys, "frozen", False) and sys.stdout is None:  # windowed build has no console
+        sys.stdout = sys.stderr = open(os.devnull, "w")
+    with socket.socket() as s:  # already running? just show it instead of failing
+        if s.connect_ex(("127.0.0.1", a.port)) == 0:
+            if not a.no_browser:
+                webbrowser.open(f"http://127.0.0.1:{a.port}/")
+            return
     if not a.no_browser:
         threading.Timer(1.2, lambda: webbrowser.open(f"http://127.0.0.1:{a.port}/")).start()
-    uvicorn.run(create_app(), host=a.host, port=a.port, log_level="warning")
+    uvicorn.run(create_app(), host=a.host, port=a.port, log_config=None)
 
 
 if __name__ == "__main__":
