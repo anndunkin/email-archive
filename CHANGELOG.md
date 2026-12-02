@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0
+
+### Added
+- WebDAV storage over HTTPS for use on your VPN. It is a standard protocol the NAS documents, so it replaces the unofficial UGREENlink method. Set the address, username and folder in Settings; the password is asked each session and never saved. Files upload under a temporary name and are moved into place.
+- Option for a NAS with a self-signed certificate (certificate checking is then off; use only on your own VPN).
+- Tested against a real WebDAV server implementation (WsgiDAV), including wrong password, overwrite, move, delete, verify and a full import.
+
+### Planned
+- Remove the UGREENlink method once WebDAV is confirmed on the real NAS.
+
 ## 0.3.2
 
 ### Fixed

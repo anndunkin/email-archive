@@ -23,7 +23,11 @@ class Config:
             "my_addresses": [],
             "remote_link": "",       # UGREENlink ID or address, e.g. https://ug.link/yourid
             "remote_username": "",
-            "remote_path": "",       # archive folder on the NAS as seen through the web file manager
+            "remote_path": "",
+            "webdav_url": "",        # e.g. https://nas.vpn.example:5006/ (reached over your VPN)
+            "webdav_username": "",
+            "webdav_path": "",       # archive folder below the WebDAV address, e.g. EmailArchive
+            "webdav_verify_tls": True,       # archive folder on the NAS as seen through the web file manager
         }
         if self.path.exists():
             self.data.update(json.loads(self.path.read_text(encoding="utf-8")))
@@ -46,6 +50,10 @@ class Config:
                 v = str(v)
             elif k in ("remote_link", "remote_username", "remote_path"):
                 v = str(v).strip()
+            elif k in ("webdav_url", "webdav_username", "webdav_path"):
+                v = str(v).strip()
+            elif k == "webdav_verify_tls":
+                v = bool(v)
             elif k == "my_addresses":
                 v = sorted({a.strip().lower() for a in v if a.strip()})
             else:

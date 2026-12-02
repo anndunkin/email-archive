@@ -44,7 +44,12 @@
  <h2>Settings</h2>
  <h3>Home network</h3>
  <label>Archive file location at home (local folder, drive, or NAS share)<input id="storeroot" size="60"></label>
- <h3>Away from home</h3>
+ <h3>Away, on your VPN (WebDAV, recommended)</h3>
+ <label>WebDAV address of the NAS (https only)<input id="davurl" placeholder="https://192.168.1.50:5006/" size="60"></label>
+ <label>WebDAV username (a limited account is best)<input id="davuser" size="30"></label>
+ <label>Archive folder below that address<input id="davpath" placeholder="EmailArchive" size="40"></label>
+ <label class="inline"><input type="checkbox" id="davtls"> My NAS uses a self-signed certificate (certificate is not checked)</label>
+ <h3>Away from home, via UGREENlink (old method, to be removed)</h3>
  <label>UGREENlink address<input id="remlink" placeholder="https://ug.link/yourid" size="60"></label>
  <label>NAS username (stored here; the password and one-time code are asked each time)<input id="remuser" size="30"></label>
  <label>Archive folder on the NAS, as shown in the UGOS Files app<input id="rempath" placeholder="/Shared/EmailArchive" size="60"></label>

@@ -11,7 +11,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.13"}
-      - run: pip install -r requirements.txt pyinstaller pytest httpx
+      - run: pip install -r requirements.txt pyinstaller pytest httpx wsgidav cheroot
       - run: python -m pytest -q
       - run: python -m PyInstaller packaging/emailarchive.spec --noconfirm
       - run: choco install innosetup -y

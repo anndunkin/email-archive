@@ -31,7 +31,24 @@ function chooseLocation(note) {
     const ask = () => d.replaceChildren(el("h3", {textContent: "Are you on your home network?"}),
       el("p", {textContent: "Home: files are read from " + info.store_root + ". Away: files are reached through your UGREENlink."}), msg,
       el("div", {className: "row"}, el("button", {textContent: "Search only", onclick: () => finish(false)}),
-        el("button", {textContent: "No, I am away", onclick: away}), el("button", {textContent: "Yes, at home", onclick: home})));
+        el("button", {textContent: "Away, on my VPN (WebDAV)", onclick: dav}),
+        el("button", {textContent: "Away, via UGREENlink (old)", onclick: away}), el("button", {textContent: "Yes, at home", onclick: home})));
+    const dav = () => {
+      const w = info.webdav || {};
+      if (!w.url || !w.username) { msg.textContent = "Warning: set the WebDAV address and username in Settings first."; ask(); return; }
+      const pw = el("input", {type: "password", autocomplete: "off"});
+      msg.textContent = note || "";
+      const go = async () => {
+        msg.textContent = "Connecting to " + w.url + "…";
+        try { await post("/api/location/webdav", {password: pw.value}); pw.value = ""; finish(true); }
+        catch (x) { pw.value = ""; msg.textContent = "Warning: " + x.message + " Check that your VPN is connected, then choose again."; ask(); }
+      };
+      d.replaceChildren(el("h3", {textContent: "Sign in to your NAS (WebDAV)"}),
+        el("p", {className: "note", textContent: `User ${w.username} at ${w.url}. Connect your VPN first. Your password is used once and never saved.`}),
+        el("label", {}, "Password", pw), msg,
+        el("div", {className: "row"}, el("button", {textContent: "Back", onclick: () => { msg.textContent = ""; ask(); }}), el("button", {textContent: "Connect", onclick: go})));
+      pw.focus();
+    };
     const away = () => {
       const r = info.remote || {};
       if (!r.link || !r.username || !r.path) { msg.textContent = "Warning: set the UGREENlink address, username and NAS folder in Settings first."; ask(); return; }
@@ -83,7 +100,8 @@ document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
 async function loadInfo() {
   const i = await api("/api/info");
   $("#ver").textContent = `v${i.version} · ${i.messages} messages`;
-  $("#loc").textContent = i.location.connected ? (i.location.mode === "home" ? "Home: " : "Away: ") + i.location.where : "No file location";
+  $("#loc").textContent = i.location.connected ? ({home: "Home: ", away: "Away: ", webdav: "VPN: "}[i.location.mode] || "") + i.location.where : "No file location";
+  $("#davurl").value = i.webdav.url; $("#davuser").value = i.webdav.username; $("#davpath").value = i.webdav.path; $("#davtls").checked = !i.webdav.verify_tls;
   $("#remlink").value = i.remote.link; $("#remuser").value = i.remote.username; $("#rempath").value = i.remote.path;
   $("#addrinfo").textContent = `${i.addresses} email addresses and ${i.postal} mailing addresses collected (no duplicates).`;
   $("#storeroot").value = i.store_root; $("#indexpath").textContent = i.index_path; $("#myaddr").value = i.my_addresses.join("\n");
@@ -174,7 +192,7 @@ $("#repair").onclick = async () => {
   if (await confirmDialog("Rebuild the search index from the files in the archive? Files are not changed.")) $("#fileout").textContent = JSON.stringify(await post("/api/files/repair", {confirm: true}), null, 2);
 };
 $("#savesettings").onclick = async () => {
-  try { await post("/api/settings", {store_root: $("#storeroot").value, remote_link: $("#remlink").value, remote_username: $("#remuser").value, remote_path: $("#rempath").value, my_addresses: $("#myaddr").value.split("\n")}); $("#settingsmsg").textContent = "Saved."; loadInfo(); }
+  try { await post("/api/settings", {store_root: $("#storeroot").value, webdav_url: $("#davurl").value, webdav_username: $("#davuser").value, webdav_path: $("#davpath").value, webdav_verify_tls: !$("#davtls").checked, remote_link: $("#remlink").value, remote_username: $("#remuser").value, remote_path: $("#rempath").value, my_addresses: $("#myaddr").value.split("\n")}); $("#settingsmsg").textContent = "Saved."; loadInfo(); }
   catch (x) { $("#settingsmsg").textContent = x.message; }
 };
 $("#changeloc").onclick = () => chooseLocation("");

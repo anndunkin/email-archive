@@ -6,7 +6,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, addressbook, db, files, ingest, search as search_mod, style, ugos
+from . import __version__, addressbook, db, files, ingest, search as search_mod, style, ugos, webdav
 from .backends import BackendError, LocalBackend, ReauthRequired
 from .config import Config
 from .store import Store, StoreError
@@ -87,7 +87,9 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
                 "location": {"connected": state["store"] is not None, "mode": state["mode"],
                              "where": state["backend"].describe() if state["backend"] else ""},
                 "remote": {"link": cfg.data.get("remote_link", ""), "username": cfg.data.get("remote_username", ""),
-                           "path": cfg.data.get("remote_path", "")}}
+                           "path": cfg.data.get("remote_path", "")},
+                "webdav": {"url": cfg.data.get("webdav_url", ""), "username": cfg.data.get("webdav_username", ""),
+                           "path": cfg.data.get("webdav_path", ""), "verify_tls": cfg.data.get("webdav_verify_tls", True)}}
 
     @app.post("/api/settings")
     def settings(body: dict):
@@ -98,9 +100,13 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
             kw["store_root"] = str(body["store_root"]).strip()
         if "my_addresses" in body and isinstance(body["my_addresses"], list):
             kw["my_addresses"] = [str(a) for a in body["my_addresses"]]
-        for k in ("remote_link", "remote_username", "remote_path"):
+        for k in ("remote_link", "remote_username", "remote_path", "webdav_url", "webdav_username", "webdav_path"):
             if k in body:
                 kw[k] = str(body[k])
+        if "webdav_verify_tls" in body:
+            kw["webdav_verify_tls"] = body["webdav_verify_tls"] is True
+        if kw.get("webdav_url"):
+            webdav._check_url(kw["webdav_url"])
         if kw.get("remote_link"):
             ugos.alias_from_link(kw["remote_link"])  # validates; raises a 502-mapped error otherwise
         cfg.update(**kw)
@@ -134,6 +140,23 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
             raise
         _attach(backend, "away")
         return {"mode": "away", "where": backend.describe()}
+
+    @app.post("/api/location/webdav")
+    def location_webdav(body: dict):
+        url, user, path = (cfg.data.get(k, "") for k in ("webdav_url", "webdav_username", "webdav_path"))
+        if not (url and user):
+            raise HTTPException(400, "Set the WebDAV address and username in Settings first")
+        password = str(body.get("password", ""))
+        if not password:
+            raise HTTPException(400, "Enter your NAS password")
+        backend = webdav.WebDavBackend(url, path, user, password, cfg.data.get("webdav_verify_tls", True))
+        try:
+            backend.check()
+        except Exception:
+            backend.close()
+            raise
+        _attach(backend, "webdav")
+        return {"mode": "webdav", "where": backend.describe()}
 
     @app.post("/api/location/disconnect")
     def location_disconnect():
