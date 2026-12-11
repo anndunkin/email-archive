@@ -29,7 +29,8 @@ def test_window_failure_falls_back_and_logs(tmp_path, monkeypatch):
 
 def test_server_only_mode_starts(tmp_path):
     s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
-    env = {"EMAILARCHIVE_HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
+    import os
+    env = {**os.environ, "EMAILARCHIVE_HOME": str(tmp_path)}  # keep SYSTEMROOT etc. so Windows sockets work
     p = subprocess.Popen([sys.executable, "-m", "emailarchive", "--no-browser", "--port", str(port)], env=env)
     try:
         for _ in range(60):

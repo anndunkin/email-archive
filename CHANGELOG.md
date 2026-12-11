@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+
+### Fixed
+- Server start test failed on Windows because it dropped required system variables. Test only; no change to the app.
+
 ## 0.5.0
 
 ### Added
