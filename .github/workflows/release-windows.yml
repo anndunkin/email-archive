@@ -43,10 +43,31 @@ jobs:
             if ($loc.mode -ne "home") { throw "home location failed" }
             Stop-Process $p -Force; Start-Sleep 2
           }
+          function Test-Window {
+            Remove-Item "$data\error.log" -ErrorAction SilentlyContinue
+            $p = Start-Process "$dir\EmailArchive.exe" -PassThru
+            $ok = $false
+            for ($i = 0; $i -lt 90 -and -not $ok; $i++) {
+              Start-Sleep 1
+              $p.Refresh()
+              if ($p.HasExited) { break }
+              try { Invoke-RestMethod http://127.0.0.1:8765/api/info -Headers @{"X-Requested-With"="emailarchive"} | Out-Null; $ok = $true } catch {}
+            }
+            Start-Sleep 10; $p.Refresh()
+            $handle = $p.MainWindowHandle
+            $title = $p.MainWindowTitle
+            if (Test-Path "$data\error.log") { Get-Content "$data\error.log"; throw "native window problem (see error.log)" }
+            if ($p.HasExited) { throw "app exited" }
+            if (-not $ok) { throw "app did not start" }
+            Write-Host "window handle: $handle title: $title"
+            if ($handle -eq 0 -or $title -notlike "Email Archive*") { throw "no native window was shown" }
+            Stop-Process $p -Force; Start-Sleep 2
+          }
           Write-Host "== fresh install"
           Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=`"$dir`"" -Wait
           if (-not (Test-Path "$dir\EmailArchive.exe")) { throw "exe not installed" }
           Start-App
+          Test-Window
           Set-Content "$data\keepme.txt" "user data"
           Write-Host "== upgrade / repair over the existing install"
           Remove-Item "$dir\EmailArchive.exe" -Force   # simulate damage; installer must restore it

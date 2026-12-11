@@ -206,3 +206,15 @@ $("#browseroots").onclick = async () => {
   } catch (x) { $("#settingsmsg").textContent = "Connect in away mode first: " + x.message; }
 };
 loadInfo().then(i => { if (!i.location.connected) chooseLocation(""); }).catch(() => {});
+
+// Native window only: Browse buttons use the system file dialogs.
+function enableNative() {
+  document.querySelectorAll("button.native").forEach(b => {
+    b.hidden = false;
+    b.onclick = async () => {
+      const api = window.pywebview.api, p = await (b.dataset.pick === "folder" ? api.pick_folder() : api.pick_file());
+      if (p) document.getElementById(b.dataset.target).value = p;
+    };
+  });
+}
+if (window.pywebview) enableNative(); else window.addEventListener("pywebviewready", enableNative);

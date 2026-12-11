@@ -5,3 +5,4 @@ python-multipart>=0.0.9
 requests>=2.32
 cryptography>=43
 defusedxml>=0.7
+pywebview>=6.0; sys_platform == "win32"

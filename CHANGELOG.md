@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.0
+
+### Added
+- Native desktop window. The app now opens in its own window (no browser or address bar) using the system Edge WebView2 control. Same screens and features as before.
+- Browse buttons that open the normal Windows file and folder dialogs for the PST path, the file check and the archive location.
+- `--browser` starts in the browser instead; `--no-browser` runs the server only. If a native window cannot be created, the app falls back to the browser and records the reason in `error.log` in the settings folder.
+- CI now confirms a real window opens (title and window handle) after install.
+
+### Notes
+- Needs the Microsoft Edge WebView2 runtime, which is built into Windows 11 and current Windows 10.
+
 ## 0.4.0
 
 ### Added
