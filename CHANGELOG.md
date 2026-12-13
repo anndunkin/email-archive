@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2
+
+### Fixed
+- Installing or uninstalling while Email Archive was open failed with "DeleteFile failed; code 5. Access is denied". The installer and uninstaller now close the app first. CI now tests upgrading and uninstalling with the app open.
+
 ## 0.5.1
 
 ### Fixed

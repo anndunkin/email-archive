@@ -14,6 +14,8 @@ Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest
 UninstallDisplayName=Email Archive
+CloseApplications=force
+RestartApplications=no
 [Files]
 Source: "..\dist\EmailArchive\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 [Icons]
@@ -22,3 +24,23 @@ Name: "{autodesktop}\Email Archive"; Filename: "{app}\EmailArchive.exe"
 [Run]
 Filename: "{app}\EmailArchive.exe"; Description: "Launch Email Archive"; Flags: nowait postinstall skipifsilent
 ; User data (index and settings in %APPDATA%\EmailArchive, archive files on the NAS) is never removed on uninstall.
+
+[Code]
+procedure StopApp();
+var rc: Integer;
+begin
+  { the app may be open in its window; it must be closed before files are replaced or removed }
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM EmailArchive.exe', '', SW_HIDE, ewWaitUntilTerminated, rc);
+  Sleep(1500);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopApp();
+  Result := '';
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then StopApp();
+end;

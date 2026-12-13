@@ -74,6 +74,17 @@ jobs:
           Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=`"$dir`"" -Wait
           if (-not (Test-Path "$dir\EmailArchive.exe")) { throw "repair did not restore exe" }
           Start-App
+          Write-Host "== upgrade while the app is open"
+          $open = Start-Process "$dir\EmailArchive.exe" -PassThru
+          Start-Sleep 8
+          Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=`"$dir`"" -Wait
+          if (-not (Test-Path "$dir\EmailArchive.exe")) { throw "upgrade while open removed the exe" }
+          Start-Sleep 2
+          if (-not $open.HasExited) { throw "installer did not close the running app" }
+          Start-App
+          Write-Host "== uninstall while the app is open"
+          $open = Start-Process "$dir\EmailArchive.exe" -PassThru
+          Start-Sleep 8
           Write-Host "== uninstall"
           Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
           Start-Sleep 3
