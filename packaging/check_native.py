@@ -14,6 +14,10 @@ while time.time() < deadline and not target:
         pass
     time.sleep(1)
 if not target:
+    try:
+        print("pages seen:", urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=3).read()[:500])
+    except Exception as e:
+        print("debugging port unreachable:", e)
     sys.exit("native page not found on the debugging port")
 ws = websocket.create_connection(target["webSocketDebuggerUrl"], timeout=20)
 

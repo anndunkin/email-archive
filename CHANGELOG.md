@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.4
+
+### Changed
+- CI now opens the real window and confirms the Browse functions reach the page. `EMAILARCHIVE_DEBUG_PORT` (off by default, used only by that test) opens the window's local debugging port.
+
 ## 0.5.3
 
 ### Fixed

@@ -45,9 +45,9 @@ jobs:
           }
           function Test-Window {
             Remove-Item "$data\error.log" -ErrorAction SilentlyContinue
-            $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9222"
+            $env:EMAILARCHIVE_DEBUG_PORT = "9222"
             $p = Start-Process "$dir\EmailArchive.exe" -PassThru
-            $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = ""
+            $env:EMAILARCHIVE_DEBUG_PORT = ""
             $ok = $false
             for ($i = 0; $i -lt 90 -and -not $ok; $i++) {
               Start-Sleep 1

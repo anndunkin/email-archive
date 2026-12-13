@@ -48,6 +48,9 @@ def run_window(url, title, stop_server, config_dir):
             webview.settings["ALLOW_DOWNLOADS"] = True
         except (AttributeError, TypeError, KeyError):  # older versions have no settings table
             log_problem(config_dir, "note: this pywebview has no download setting")
+        port = os.environ.get("EMAILARCHIVE_DEBUG_PORT", "")  # used only by the installer test in CI
+        if port.isdigit():
+            webview.settings["REMOTE_DEBUGGING_PORT"] = int(port)
         api._window = webview.create_window(title, url, js_api=api, width=1280, height=860, min_size=(480, 480))
         webview.start()
     except Exception:
