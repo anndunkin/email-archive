@@ -97,7 +97,7 @@ def test_full_flow_over_remote(rclient, nas):
             break
         time.sleep(0.1)
     assert j["status"] == "done" and j["result"]["added"] == 1, j
-    assert any(p.startswith("/Shared/Mail/messages/") and p.endswith(".txt") for p in nas.st["fs"])
+    assert any(p.startswith("/Shared/Mail/messages/") and p.endswith(".html") for p in nas.st["fs"])
     hits = rclient.get("/api/search", params={"q": "sample"}).json()
     assert hits["results"] if "results" in hits else hits
     first = (hits["results"] if "results" in hits else hits)[0]

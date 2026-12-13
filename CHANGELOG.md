@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.0
+
+### Added
+- The original HTML formatting of each email is kept (sanitised: scripts, frames, forms and remote images removed; inline images embedded) and shown in the reader in a sandboxed frame. The saved readable copy is now an HTML page instead of text.
+- Attachments in the reader have Open (default Windows program) and Save as. Programs, scripts, HTML and macro documents are refused by Open.
+- Network... button beside every path box: an in-app folder and .pst browser that accepts network paths.
+- Files > Remove old-format message files (deletes only files whose message exists in the new format; asks first).
+
+### Changed
+- The search index from 0.6.x and earlier is replaced on first start (kept as a backup file). Import the PST files again.
+- Removed the 0.6.0 "make older files readable" step; older records contain no original HTML.
+- Repair prefers the newest layout when the same message exists twice.
+
+### Fixed
+- Browse NAS folders (UGREENlink) now shows a clear message when you are not signed in instead of silently doing nothing.
+
 ## 0.6.0
 
 ### Added

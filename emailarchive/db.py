@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS messages(
   id TEXT PRIMARY KEY,            -- content hash, also the stored file name
   message_id TEXT, subject TEXT, sender_name TEXT, sender_email TEXT,
   date TEXT, folder TEXT, body TEXT, has_attachments INTEGER DEFAULT 0,
-  is_mine INTEGER DEFAULT 0, source_id INTEGER, rel_path TEXT);
+  is_mine INTEGER DEFAULT 0, source_id INTEGER, rel_path TEXT, readable_path TEXT, body_html TEXT);
 CREATE INDEX IF NOT EXISTS idx_msg_date ON messages(date);
 CREATE TABLE IF NOT EXISTS recipients(msg_id TEXT, kind TEXT, name TEXT, email TEXT);
 CREATE INDEX IF NOT EXISTS idx_rec_msg ON recipients(msg_id);
@@ -21,18 +21,55 @@ CREATE VIRTUAL TABLE IF NOT EXISTS msg_fts USING fts5(msg_id UNINDEXED, subject,
 """
 
 
+SCHEMA_VERSION = 3  # 3 = 0.7.0: messages carry the original HTML
+
+
+def _reset_if_old(path: Path):
+    """An index made before 0.7 has no original HTML and points at the old file layout. It is renamed (kept as a
+    backup, never read again) and a fresh one is started, so the PST files can be imported again."""
+    if not path.exists():
+        return
+    old = sqlite3.connect(str(path))
+    try:
+        version = old.execute("PRAGMA user_version").fetchone()[0]
+        try:
+            used = old.execute("SELECT (SELECT COUNT(*) FROM messages) + (SELECT COUNT(*) FROM sources)").fetchone()[0]
+        except sqlite3.Error:
+            used = 0
+    finally:
+        old.close()
+    if version >= SCHEMA_VERSION or not used:
+        return
+    backup = path.with_name(path.name + ".before-0.7")
+    n = 1
+    while backup.exists():
+        n += 1
+        backup = path.with_name(f"{path.name}.before-0.7-{n}")
+    path.rename(backup)
+    for ext in ("-wal", "-shm"):
+        side = path.with_name(path.name + ext)
+        if side.exists():
+            side.unlink()
+    path.with_name("index-reset-notice.txt").write_text(
+        f"The search index from an earlier version was replaced. The old one was kept as {backup.name}.", encoding="utf-8")
+
+
 def connect(path) -> sqlite3.Connection:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
+    _reset_if_old(Path(path))
     con = sqlite3.connect(str(path), check_same_thread=False)
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
     cols = {r[1] for r in con.execute("PRAGMA table_info(sources)")}
     for col, typ in (("name", "TEXT"), ("size", "INTEGER"), ("sha256", "TEXT"), ("status", "TEXT")):
-        if col not in cols:  # upgrade from 0.1.0
+        if col not in cols:
             con.execute(f"ALTER TABLE sources ADD COLUMN {col} {typ}")  # nosec B608 - fixed column names
-    if "readable_path" not in {r[1] for r in con.execute("PRAGMA table_info(messages)")}:  # upgrade from 0.5.x
-        con.execute("ALTER TABLE messages ADD COLUMN readable_path TEXT")
+    mcols = {r[1] for r in con.execute("PRAGMA table_info(messages)")}
+    for col in ("readable_path", "body_html"):
+        if col not in mcols:
+            con.execute(f"ALTER TABLE messages ADD COLUMN {col} TEXT")  # nosec B608 - fixed column names
     con.execute("UPDATE sources SET status='complete' WHERE status IS NULL")
     con.execute("UPDATE sources SET name = path WHERE name IS NULL")
+    con.execute(f"PRAGMA user_version={SCHEMA_VERSION}")  # nosec B608 - constant
     con.commit()
     return con

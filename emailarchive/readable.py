@@ -1,10 +1,20 @@
-"""Human-readable copy of each message: a plain text file named by date and subject, so the archive can be
-browsed and opened in any program. The full machine record (JSON) is kept separately in _data/."""
+"""Readable copy of each message: an HTML page named by date and subject, showing the email as it was written
+(fonts, colours, tables, inline images) with its header and attachment links. It opens in any browser; scripts and
+remote content are blocked. The full machine record (JSON) is kept separately in _data/."""
+import html
 import re
+from urllib.parse import quote
 
 from .store import safe_filename
 
 _SPACE = re.compile(r"\s+")
+VIEW_CSP = ("default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; "
+            "frame-ancestors 'self'")
+PAGE_CSS = ("body{font-family:Segoe UI,Arial,sans-serif;font-size:14px;margin:0;color:#1d2433}"
+            ".hdr{background:#f3f5f8;border-bottom:1px solid #d5d9e0;padding:10px 14px}"
+            ".hdr h1{font-size:18px;margin:0 0 6px}.hdr div{margin:2px 0}.hdr b{display:inline-block;min-width:4.5em}"
+            ".att a{margin-right:12px}.body{padding:14px}.note{color:#6b7280;font-size:12px;padding:0 14px 10px}"
+            "pre.plain{white-space:pre-wrap;word-wrap:break-word;font:inherit;margin:0}")
 
 
 def _stamp(date: str):
@@ -29,7 +39,7 @@ def readable_path(record: dict) -> str:
     subject = _SPACE.sub(" ", record.get("subject") or "").strip() or "(no subject)"
     subject = safe_filename(subject, "(no subject)")[:70].strip(" .") or "(no subject)"
     folder = f"messages/{year}/{month}" if month else f"messages/{year}"
-    return f"{folder}/{stamp} - {subject} - {record['id'][:8]}.txt"
+    return f"{folder}/{stamp} - {subject} - {record['id'][:8]}.html"
 
 
 def _people(rs, kind):
@@ -37,21 +47,46 @@ def _people(rs, kind):
                      for r in rs if r["kind"] == kind)
 
 
-def render_text(record: dict) -> bytes:
+def body_html(record: dict) -> str:
+    if record.get("body_html"):
+        return record["body_html"]
+    return f'<pre class="plain">{html.escape(record.get("body") or "")}</pre>'
+
+
+def render_page(record: dict, link_prefix=None, links: bool = True) -> str:
+    """The full HTML page. link_prefix is the relative path from the page to the archive root (for the saved
+    file); the in-app viewer passes links=False because attachments are opened by the app."""
+    e = html.escape
     sender = record.get("sender_email", "")
     if record.get("sender_name"):
         sender = f'{record["sender_name"]} <{sender}>' if sender else record["sender_name"]
-    lines = [f'Subject: {record.get("subject") or "(no subject)"}', f"From: {sender}",
-             f'To: {_people(record["recipients"], "to")}']
-    cc = _people(record["recipients"], "cc")
-    if cc:
-        lines.append(f"Cc: {cc}")
-    lines += [f'Date: {record.get("date") or "unknown"}', f'Folder: {record.get("folder") or "/"}']
+    rows = [("Subject", record.get("subject") or "(no subject)"), ("From", sender),
+            ("To", _people(record["recipients"], "to"))]
+    if _people(record["recipients"], "cc"):
+        rows.append(("Cc", _people(record["recipients"], "cc")))
+    rows += [("Date", record.get("date") or "unknown"), ("Folder", record.get("folder") or "/")]
+    head = "".join(f"<div><b>{k}:</b> {e(v)}</div>" for k, v in rows[1:])
+    att = ""
     if record.get("attachments"):
-        lines.append("Attachments:")
-        lines += [f'  - {a["orig_name"]} ({a["size"]} bytes) saved as {a["rel_path"]}' for a in record["attachments"]]
+        items = []
+        for a in record["attachments"]:
+            label = f'{e(a["orig_name"])} ({a["size"]:,} bytes)'
+            if links and link_prefix is not None:
+                items.append(f'<a href="{e(link_prefix + quote(a["rel_path"]))}">{label}</a>')
+            else:
+                items.append(f"<span>{label}</span>")
+        att = f'<div class="att"><b>Attachments:</b> {" ".join(items)}</div>'
+    emb = ""
     if record.get("embedded_messages"):
-        lines.append("Embedded messages (not extractable; they remain in the original .pst):")
-        lines += [f"  - {n}" for n in record["embedded_messages"]]
-    lines += [f'Source file: {record.get("source", "")}', "-" * 60, "", record.get("body") or ""]
-    return ("\n".join(lines) + "\n").encode("utf-8-sig")
+        emb = ("<div><b>Attached emails:</b> " + e(", ".join(record["embedded_messages"])) +
+               " (not extractable; they remain in the original .pst)</div>")
+    return (f'<!DOCTYPE html><html><head><meta charset="utf-8">'
+            f'<meta http-equiv="Content-Security-Policy" content="{VIEW_CSP.replace("frame-ancestors 'self'", "").rstrip("; ")}">'
+            f'<title>{e(record.get("subject") or "(no subject)")}</title><style>{PAGE_CSS}</style></head><body>'
+            f'<div class="hdr"><h1>{e(rows[0][1])}</h1>{head}{att}{emb}</div><div class="body">{body_html(record)}</div>'
+            f'<div class="note">Archived copy. Scripts and remote images were removed.</div></body></html>')
+
+
+def render_file(record: dict) -> bytes:
+    depth = readable_path(record).count("/")
+    return render_page(record, "../" * depth).encode("utf-8")

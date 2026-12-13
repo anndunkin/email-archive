@@ -18,6 +18,7 @@ from .rtf import is_rtf, rtf_to_text
 class RawAttachment:
     name: str
     data: bytes
+    content_id: str = ""  # for inline images referenced as cid: in the HTML body
     embedded: bool = False  # an attached message; libpff cannot hand it over as a file
 
 
@@ -32,6 +33,7 @@ class RawMessage:
     recipients: List[tuple] = field(default_factory=list)  # (kind, name, email)
     body: str = ""
     body_format: str = "plain"  # plain | html | rtf
+    body_html: str = ""  # original HTML body (sanitised before it is stored)
     body_rtf: str = ""  # original RTF, kept only when the text came from it
     attachments: List[RawAttachment] = field(default_factory=list)
 
@@ -85,18 +87,20 @@ def _attachments(m) -> list:
                 if e.entry_type in (0x3707, 0x3704):
                     name = _u16(e.data)
                     break
-        method = 0
+        method, cid = 0, ""
         if a.number_of_record_sets:
             for e in a.get_record_set(0).entries:
                 if e.entry_type == 0x3705 and e.data:
                     method = int.from_bytes(e.data[:4], "little")
+                elif e.entry_type == 0x3712 and e.data:
+                    cid = _u16(e.data) if len(e.data) % 2 == 0 and b"\x00" in e.data else _text(e.data)
         name = name or f"attachment_{i + 1}"
         if method == 5:  # embedded message
             out.append(RawAttachment(name, b"", embedded=True))
             continue
         size = a.size or 0
         data = a.read_buffer(size) if size else b""
-        out.append(RawAttachment(with_extension(name, data or b""), data or b""))
+        out.append(RawAttachment(with_extension(name, data or b""), data or b"", content_id=cid.strip()))
     return out
 
 
@@ -131,6 +135,7 @@ def _convert(m, folder: str) -> RawMessage:
                 rtf_src = raw_rtf.decode("latin-1")  # lossless round trip of the original bytes
             except ValueError:
                 body, fmt, rtf_src = "", "plain", ""
+    html_src = _text(m.html_body)
     recs = _recipients(m)
     if not recs and headers:
         for kind in ("to", "cc"):
@@ -139,7 +144,7 @@ def _convert(m, folder: str) -> RawMessage:
     return RawMessage(folder=folder, subject=m.subject or "", sender_name=s_name,
                       sender_email=s_email.lower(), date=date,
                       message_id=hdr("Message-ID").strip(), recipients=recs,
-                      body=body, body_format=fmt, body_rtf=rtf_src, attachments=_attachments(m))
+                      body=body, body_format=fmt, body_html=html_src, body_rtf=rtf_src, attachments=_attachments(m))
 
 
 def count_messages(path: str) -> int:

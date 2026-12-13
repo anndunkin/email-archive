@@ -3,6 +3,7 @@ import hashlib
 from pathlib import Path
 
 from . import extract
+from . import htmlclean
 from .pst_reader import RawMessage, count_messages, read_pst
 from .store import Store
 
@@ -82,10 +83,12 @@ def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, forc
                     rel, h = store.write_attachment(a.name, a.data)
                     atts.append({"orig_name": a.name, "rel_path": rel, "size": len(a.data), "sha256": h})
                 attached += len(atts)
+                body_html = htmlclean.sanitize(m.body_html, htmlclean.cid_map(
+                    (a.content_id, a.name, a.data) for a in m.attachments if not a.embedded)) if m.body_html.strip() else ""
                 is_mine = int(m.sender_email in mine) if m.sender_email else 0
                 record = {"id": mid, "message_id": m.message_id, "subject": m.subject, "sender_name": m.sender_name,
                           "sender_email": m.sender_email, "date": m.date, "folder": m.folder, "body": m.body,
-                          "body_format": m.body_format, **({"body_rtf": m.body_rtf} if m.body_rtf else {}),
+                          "body_format": m.body_format, **({"body_html": body_html} if body_html else {}), **({"body_rtf": m.body_rtf} if m.body_rtf else {}),
                           "recipients": [{"kind": k, "name": n, "email": e} for k, n, e in m.recipients],
                           "attachments": atts, **({"embedded_messages": embedded} if embedded else {}),
                           "is_mine": is_mine, "source": p.name}
@@ -135,9 +138,9 @@ def check_files(con, paths, progress=None):
 def index_record(con, r: dict, rel_path: str, source_id=None, readable_path: str = ""):
     """Insert one stored message record into the index (used by ingest and rebuild)."""
     con.execute("INSERT OR REPLACE INTO messages(id,message_id,subject,sender_name,sender_email,date,folder,body,"
-                "has_attachments,is_mine,source_id,rel_path,readable_path) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "has_attachments,is_mine,source_id,rel_path,readable_path,body_html) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (r["id"], r["message_id"], r["subject"], r["sender_name"], r["sender_email"], r["date"], r["folder"],
-                 r["body"], int(bool(r["attachments"])), r.get("is_mine", 0), source_id, rel_path, readable_path))
+                 r["body"], int(bool(r["attachments"])), r.get("is_mine", 0), source_id, rel_path, readable_path, r.get("body_html", "")))
     con.execute("DELETE FROM msg_fts WHERE msg_id=?", (r["id"],))
     con.execute("INSERT INTO msg_fts(msg_id,subject,sender,body) VALUES (?,?,?,?)",
                 (r["id"], r["subject"], f'{r["sender_name"]} {r["sender_email"]}', r["body"]))

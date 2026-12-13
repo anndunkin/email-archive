@@ -7,6 +7,7 @@
 <button data-tab="files">Files</button><button data-tab="addresses">Address book</button>
 <button data-tab="settings">Settings</button></nav><span id="loc"></span> <button id="changeloc">Change location</button> <span id="ver"></span></header>
 <main>
+<div id="notice" hidden><span id="noticetext"></span> <button id="noticeok" type="button">Dismiss</button></div>
 <section id="tab-search">
  <form id="sform"><input id="q" placeholder="Search subject, sender, body" autofocus>
  <input id="sender" placeholder="Sender contains"><input id="dfrom" type="date" title="From"><input id="dto" type="date" title="To">
@@ -16,21 +17,21 @@
 <section id="tab-import" hidden>
  <h2>Add a .pst file</h2>
  <p>Messages already in the archive are skipped. Attachments are saved with their original names.</p>
- <form id="pathform"><input id="pstpath" placeholder="Path to .pst (local, mapped drive, or \\nas\share\file.pst)" size="60"><button type="button" class="native" data-pick="file" data-target="pstpath" hidden>Browse…</button><button>Import from path</button></form>
+ <form id="pathform"><input id="pstpath" placeholder="Path to .pst (local, mapped drive, or \\nas\share\file.pst)" size="60"><button type="button" class="native" data-pick="file" data-target="pstpath" hidden>Browse…</button><button type="button" class="netpick" data-mode="pst" data-target="pstpath">Network…</button><button>Import from path</button></form>
  <form id="upform"><input type="file" id="pstfile" accept=".pst"><button>Upload and import</button></form>
  <label class="inline"><input type="checkbox" id="force"> Import again even if this exact file was already ingested</label>
  <progress id="jobbar" max="100" value="0" hidden style="width:100%"></progress>
  <pre id="jobstatus" aria-live="polite"></pre>
  <h2>Check before you hand over files</h2>
  <p>Enter a .pst file or a folder of .pst files to see which have already been ingested. Files are compared by content, so renamed copies are recognized.</p>
- <form id="checkform"><input id="checkpath" placeholder="File or folder path" size="60"><button type="button" class="native" data-pick="file" data-target="checkpath" hidden>File…</button><button type="button" class="native" data-pick="folder" data-target="checkpath" hidden>Folder…</button><button>Check</button></form>
+ <form id="checkform"><input id="checkpath" placeholder="File or folder path" size="60"><button type="button" class="native" data-pick="file" data-target="checkpath" hidden>File…</button><button type="button" class="native" data-pick="folder" data-target="checkpath" hidden>Folder…</button><button type="button" class="netpick" data-mode="pst" data-target="checkpath">Network…</button><button>Check</button></form>
  <table id="checktable"></table>
  <h2>Files already ingested</h2>
  <table id="sourcetable"></table>
 </section>
 <section id="tab-files" hidden>
  <h2>Archive files</h2><div id="crumb"></div>
- <div class="actions"><button id="verify">Verify archive</button><button id="repair">Repair index</button><button id="upgrade">Make older archive files readable</button></div>
+ <div class="actions"><button id="verify">Verify archive</button><button id="repair">Repair index</button><button id="removeold">Remove old-format message files</button></div>
  <table id="filetable"></table><pre id="fileout"></pre>
 </section>
 <section id="tab-addresses" hidden>
@@ -44,7 +45,7 @@
 <section id="tab-settings" hidden>
  <h2>Settings</h2>
  <h3>Home network</h3>
- <label>Archive file location at home (local folder, drive, or NAS share)<input id="storeroot" size="60"><button type="button" class="native" data-pick="folder" data-target="storeroot" hidden>Browse…</button></label>
+ <label>Archive file location at home (local folder, drive, or NAS share)<input id="storeroot" size="60"><button type="button" class="native" data-pick="folder" data-target="storeroot" hidden>Browse…</button><button type="button" class="netpick" data-mode="folder" data-target="storeroot">Network…</button></label>
  <h3>Away, on your VPN (WebDAV, recommended)</h3>
  <label>WebDAV address of the NAS (https only)<input id="davurl" placeholder="https://192.168.1.50:5006/" size="60"></label>
  <label>WebDAV username (a limited account is best)<input id="davuser" size="30"></label>

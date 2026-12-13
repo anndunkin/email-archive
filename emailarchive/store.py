@@ -81,7 +81,7 @@ class Store:
         jrel = readable.json_path(record["id"], record.get("date", ""))
         trel = readable.readable_path(record)
         self._do(self.backend.write, jrel, json.dumps(record, ensure_ascii=False, indent=1).encode("utf-8"))
-        self._do(self.backend.write, trel, readable.render_text(record))
+        self._do(self.backend.write, trel, readable.render_file(record))
         return jrel, trel
 
     def write_attachment(self, name: str, data: bytes):

@@ -127,13 +127,10 @@ async function doSearch() {
 $("#sform").onsubmit = e => { e.preventDefault(); doSearch().catch(x => alert(x.message)); };
 async function openMsg(id) {
   const m = await api("/api/messages/" + id), r = $("#reader"); r.replaceChildren();
-  const rc = k => m.recipients.filter(x => x.kind === k).map(x => x.name ? `${x.name} <${x.email}>` : x.email).join(", ");
-  r.append(el("h3", {textContent: m.subject || "(no subject)"}),
-    el("div", {className: "meta", textContent: `From: ${m.sender_name} <${m.sender_email}>`}),
-    el("div", {className: "meta", textContent: `Date: ${m.date}`}), el("div", {className: "meta", textContent: "To: " + rc("to")}),
-    el("div", {className: "meta", textContent: "Cc: " + rc("cc")}), el("pre", {textContent: m.body}));
-  m.attachments.forEach(a => r.append(el("div", {}, "📎 ", el("a", {href: "#", textContent: `${a.orig_name} (${fmtSize(a.size)})`,
-    onclick: e => dl(e, "/api/attachments/download?path=" + encodeURIComponent(a.rel_path), a.rel_path.split("/").pop())}))));
+  r.append(el("iframe", {src: `/view/${id}` + (token ? "?t=" + encodeURIComponent(token) : ""), sandbox: "", title: m.subject || "Message"}));
+  m.attachments.forEach(a => r.append(el("div", {className: "attrow"}, "📎 ", el("strong", {textContent: `${a.orig_name} (${fmtSize(a.size)})`}),
+    el("button", {type: "button", textContent: "Open", onclick: async () => { try { await post("/api/attachments/open", {path: a.rel_path}); } catch (x) { alert(x.message); } }}),
+    el("button", {type: "button", textContent: "Save as…", onclick: e => dl(e, "/api/attachments/download?path=" + encodeURIComponent(a.rel_path), a.rel_path.split("/").pop())}))));
 }
 async function loadSources() {
   const d = await api("/api/sources"), t = $("#sourcetable");
@@ -227,7 +224,7 @@ $("#browseroots").onclick = async () => {
       ...d.roots.map(r => el("div", {}, el("button", {textContent: r.path, onclick: () => { $("#rempath").value = r.path + "/EmailArchive"; dlg.close(); dlg.remove(); }}))),
       el("div", {className: "row"}, el("button", {textContent: "Close", onclick: () => { dlg.close(); dlg.remove(); }})));
     document.body.append(dlg); dlg.showModal();
-  } catch (x) { $("#settingsmsg").textContent = "Connect in away mode first: " + x.message; }
+  } catch (x) { alert("Sign in to the NAS in away mode first, then try again. (" + x.message + ")"); }
 };
 loadInfo().then(i => { if (!i.location.connected) chooseLocation(""); }).catch(() => {});
 
@@ -247,7 +244,45 @@ function enableNative() {
 }
 if (window.pywebview) enableNative(); else window.addEventListener("pywebviewready", enableNative);
 
-$("#upgrade").onclick = async () => {
-  if (!confirm("Convert the older archive files? Each message gets a readable text file, the technical records move to a _data folder, and attachments without a file extension are renamed to match their content. Nothing is deleted except the old technical files that were moved. Continue?")) return;
-  try { runJob(await post("/api/files/upgrade-layout", {confirm: true})); } catch (x) { alert(x.message); }
+$("#removeold").onclick = async () => {
+  if (!await confirmDialog("Delete the message files made by older versions (the .json and .txt files in the messages folder)? Only files whose message is already in the new format are deleted. Import your PST files again first.")) return;
+  try { const r = await post("/api/files/remove-old-format", {confirm: true}); $("#fileout").textContent = `Removed ${r.removed} old file(s). Kept ${r.kept_not_in_new_format} that are not yet in the new format.`; loadFiles(""); }
+  catch (x) { alert(x.message); }
 };
+
+// In-app browser for folders and network shares (the Windows dialog cannot always reach a NAS).
+function netDialog(mode, start) {
+  return new Promise(res => {
+    const inp = el("input", {className: "netpath", value: start || "", placeholder: "D:\\Mail   or   \\\\nas\\share"});
+    const list = el("ul", {id: "netlist"}), msg = el("p", {className: "note"});
+    let cur = "";
+    const done = v => { d.close(); res(v); };
+    async function go(path) {
+      try {
+        const j = await api("/api/localfs?" + new URLSearchParams({path, files_ext: mode === "pst" ? "pst" : ""}));
+        cur = j.path; inp.value = j.path; msg.textContent = "";
+        list.replaceChildren();
+        if (j.path) list.append(el("li", {textContent: "⬆ Up", onclick: () => go(j.parent || "")}));
+        j.folders.forEach(f => list.append(el("li", {textContent: "📁 " + f.name, onclick: () => go(f.path)})));
+        j.files.forEach(f => list.append(el("li", {textContent: "📄 " + f.name, onclick: () => done(f.path)})));
+        if (!j.folders.length && !j.files.length) list.append(el("li", {textContent: "(empty)"}));
+      } catch (x) { msg.textContent = x.message; }
+    }
+    const d = el("dialog", {}, el("p", {textContent: mode === "pst" ? "Pick a .pst file. Type a network path such as \\\\nas\\share and press Go." : "Pick a folder. Type a network path such as \\\\nas\\share and press Go."}),
+      inp, el("button", {type: "button", textContent: "Go", onclick: () => go(inp.value.trim())}), msg, list,
+      el("div", {className: "row"}, el("button", {type: "button", textContent: "Cancel", onclick: () => done(null)}),
+        ...(mode === "folder" ? [el("button", {type: "button", textContent: "Use this folder", onclick: () => { if (cur) done(cur); }})] : [])));
+    inp.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); go(inp.value.trim()); } });
+    document.body.append(d); d.addEventListener("close", () => d.remove()); d.showModal();
+    go(start || "");
+  });
+}
+document.querySelectorAll("button.netpick").forEach(b => b.onclick = async () => {
+  const t = document.getElementById(b.dataset.target);
+  const p = await netDialog(b.dataset.mode, b.dataset.mode === "folder" ? t.value : "");
+  if (p) t.value = p;
+});
+loadInfo().then(i => {
+  if (i.index_notice) { $("#noticetext").textContent = i.index_notice + " To get the original formatting, import your PST files again (Import tab), then use Remove old-format message files on the Files tab."; $("#notice").hidden = false; }
+});
+$("#noticeok").onclick = async () => { await post("/api/notice/dismiss", {}); $("#notice").hidden = true; };

@@ -1,7 +1,7 @@
 """File management for the store: browse, rename, move, delete, verify, repair."""
 import json
 
-from . import filetypes, ingest, readable
+from . import ingest, readable
 from .store import Store, StoreError, safe_filename
 
 
@@ -112,7 +112,7 @@ def repair(con, store: Store, my_addresses=()) -> dict:
     for t in ("messages", "recipients", "attachments", "addresses", "postal", "msg_fts"):
         con.execute(f"DELETE FROM {t}")  # nosec B608 - fixed table names
     rebuilt, bad, missing = 0, [], []
-    recs = sorted(p for d in ("_data", "messages") for p in store.walk_files(d) if p.endswith(".json"))
+    recs = [p for d in ("messages", "_data") for p in sorted(store.walk_files(d)) if p.endswith(".json")]  # newest layout last, so it wins
     for rel in recs:
         try:
             r = json.loads(store.read(rel).decode("utf-8"))
@@ -131,46 +131,23 @@ def repair(con, store: Store, my_addresses=()) -> dict:
     return {"messages_rebuilt": rebuilt, "unreadable": bad, "missing_attachments": sorted(set(missing))}
 
 
-def upgrade_layout(con, store: Store, progress=None) -> dict:
-    """Convert an archive made before 0.6 to the readable layout: a text file per message, the machine record
-    moved to _data/, and attachments without an extension given one that matches their content."""
-    report = progress or (lambda info: None)
-    rows = con.execute("SELECT id, rel_path FROM messages WHERE rel_path LIKE 'messages/%' "
-                       "OR readable_path IS NULL OR readable_path=''").fetchall()
-    done = converted = renamed = 0
-    failed = []
-    for row in rows:
-        done += 1
-        try:
-            rec = json.loads(store.read(row["rel_path"]).decode("utf-8"))
-            changed = False
-            for a in rec["attachments"]:
-                if "." in a["orig_name"].rsplit("/", 1)[-1] and a["rel_path"].rsplit(".", 1)[-1] != a["rel_path"]:
-                    continue
-                if not store.exists(a["rel_path"]):
-                    continue
-                new_name = filetypes.with_extension(a["rel_path"].rsplit("/", 1)[1], store.read(a["rel_path"]))
-                dst = a["rel_path"].rsplit("/", 1)[0] + "/" + new_name
-                if new_name != a["rel_path"].rsplit("/", 1)[1]:
-                    n = 2
-                    base, dot, ext = dst.rpartition(".")
-                    while store.exists(dst):
-                        dst = f"{base} ({n}).{ext}"
-                        n += 1
-                    store.move(a["rel_path"], dst)
-                    con.execute("UPDATE attachments SET rel_path=? WHERE rel_path=?", (dst, a["rel_path"]))
-                    a["rel_path"] = dst
-                    renamed += 1
-                    changed = True
-            jrel, trel = store.write_message(rec)
-            if row["rel_path"] != jrel and store.exists(row["rel_path"]):
-                store.delete(row["rel_path"])
-            con.execute("UPDATE messages SET rel_path=?, readable_path=? WHERE id=?", (jrel, trel, row["id"]))
-            converted += 1
-        except Exception as exc:
-            failed.append({"path": row["rel_path"], "error": str(exc)})
-        if done % 20 == 0:
-            con.commit()
-        report({"phase": "converting", "processed": done, "expected": len(rows), "added": converted})
-    con.commit()
-    return {"messages_converted": converted, "attachments_renamed": renamed, "failed": failed}
+def remove_old_format(con, store: Store) -> dict:
+    """Delete message files left by versions before 0.7 (.json records and .txt copies under messages/), but only
+    when the same message is now in the archive in the new format. Anything else is kept and counted."""
+    html_ids = {r[0]: True for r in con.execute("SELECT id FROM messages WHERE readable_path LIKE '%.html'")}
+    short = {i[:8] for i in html_ids}
+    removed = kept = 0
+    for rel in store.walk_files("messages"):
+        name = rel.rsplit("/", 1)[-1]
+        if name.endswith(".json"):
+            ok = name[:-5] in html_ids
+        elif name.endswith(".txt"):
+            ok = name[:-4].rsplit(" - ", 1)[-1] in short
+        else:
+            continue
+        if ok:
+            store.delete(rel)
+            removed += 1
+        else:
+            kept += 1
+    return {"removed": removed, "kept_not_in_new_format": kept}

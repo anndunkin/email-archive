@@ -1,4 +1,4 @@
-import json, os, secrets, shutil, tempfile, threading, time, traceback
+import hashlib, json, os, secrets, shutil, sys, tempfile, threading, time, traceback
 from pathlib import Path
 from urllib.parse import quote
 
@@ -6,14 +6,54 @@ from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, addressbook, db, files, ingest, search as search_mod, style, ugos, webdav
+from . import __version__, addressbook, db, files, ingest, readable, search as search_mod, style, ugos, webdav
 from .backends import BackendError, LocalBackend, ReauthRequired
 from .config import Config
-from .store import Store, StoreError
+from .store import Store, StoreError, safe_filename
 
 STATIC = Path(__file__).parent / "static"
 CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
-       "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+       "frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+
+UNSAFE_TO_OPEN = set("""exe com bat cmd msi msp scr ps1 psm1 vbs vbe js jse wsf wsh hta jar lnk reg dll cpl msc pif
+appx msix docm xlsm pptm dotm xlam html htm xhtml svg mht mhtml url scf gadget application chm""".split())
+
+
+def open_file(path: str):
+    """Open a file with the default program. Replaced in tests."""
+    if hasattr(os, "startfile"):
+        os.startfile(path)  # nosec B606 - a plain data file chosen by the user, executables are refused above
+    else:
+        import subprocess  # nosec B404
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])  # nosec B603 B607
+
+
+def list_local(path: str, with_pst: bool = False) -> dict:
+    """Subfolders (and .pst files) of a local or network folder. An empty path lists the drives."""
+    if not path:
+        if os.name == "nt":
+            drives = [f"{c}:\\" for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if os.path.exists(f"{c}:\\")]
+        else:
+            drives = ["/"]
+        return {"path": "", "parent": None, "folders": [{"name": d, "path": d} for d in drives], "files": []}
+    p = Path(path)
+    if not p.is_absolute():
+        raise HTTPException(400, "Enter a full path such as D:\\Mail or \\\\nas\\share")
+    try:
+        entries = sorted(os.scandir(p), key=lambda e: e.name.lower())
+    except OSError as exc:
+        raise HTTPException(400, f"Cannot open that location: {exc.strerror or exc}")
+    folders, found = [], []
+    for e in entries[:5000]:
+        try:
+            if e.is_dir():
+                folders.append({"name": e.name, "path": str(Path(e.path))})
+            elif with_pst and e.name.lower().endswith(".pst"):
+                found.append({"name": e.name, "path": str(Path(e.path))})
+        except OSError:
+            continue
+    parent = str(p.parent) if p.parent != p else ""
+    return {"path": str(p), "parent": parent, "folders": folders, "files": found}
 
 
 def create_app(config: Config = None, token: str = None) -> FastAPI:
@@ -59,9 +99,13 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
             if request.method not in ("GET", "HEAD") and request.headers.get("x-requested-with") != "emailarchive":
                 return JSONResponse({"detail": "Missing X-Requested-With header"}, status_code=403)
         resp = await call_next(request)
-        resp.headers["Content-Security-Policy"] = CSP
+        if request.url.path.startswith("/view/"):  # the sandboxed message page has its own, stricter policy
+            resp.headers["Content-Security-Policy"] = readable.VIEW_CSP
+            resp.headers["X-Frame-Options"] = "SAMEORIGIN"
+        else:
+            resp.headers["Content-Security-Policy"] = CSP
+            resp.headers["X-Frame-Options"] = "DENY"
         resp.headers["X-Content-Type-Options"] = "nosniff"
-        resp.headers["X-Frame-Options"] = "DENY"
         resp.headers["Referrer-Policy"] = "no-referrer"
         resp.headers["Cache-Control"] = "no-store"
         return resp
@@ -83,13 +127,22 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
         c = lambda t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]  # nosec B608 - fixed table names
         return {"version": __version__, "messages": c("messages"), "attachments": c("attachments"),
                 "addresses": c("addresses"), "postal": c("postal"), "store_root": str(cfg.store_root),
-                "index_path": str(cfg.index_path), "my_addresses": cfg.my_addresses, "auth_required": bool(token),
+                "index_path": str(cfg.index_path), "index_notice": _notice(), "my_addresses": cfg.my_addresses, "auth_required": bool(token),
                 "location": {"connected": state["store"] is not None, "mode": state["mode"],
                              "where": state["backend"].describe() if state["backend"] else ""},
                 "remote": {"link": cfg.data.get("remote_link", ""), "username": cfg.data.get("remote_username", ""),
                            "path": cfg.data.get("remote_path", "")},
                 "webdav": {"url": cfg.data.get("webdav_url", ""), "username": cfg.data.get("webdav_username", ""),
                            "path": cfg.data.get("webdav_path", ""), "verify_tls": cfg.data.get("webdav_verify_tls", True)}}
+
+    def _notice():
+        f = cfg.index_path.parent / "index-reset-notice.txt"
+        return f.read_text(encoding="utf-8") if f.exists() else ""
+
+    @app.post("/api/notice/dismiss")
+    def dismiss_notice():
+        (cfg.index_path.parent / "index-reset-notice.txt").unlink(missing_ok=True)
+        return {"ok": True}
 
     @app.post("/api/settings")
     def settings(body: dict):
@@ -272,6 +325,48 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
         return {k: row[k] for k in ("id", "message_id", "subject", "sender_name", "sender_email", "date", "folder", "body", "readable_path")} | \
                {"recipients": rec, "attachments": att}
 
+    @app.get("/view/{msg_id}")
+    def view(msg_id: str, t: str = "", con=Depends(get_con)):
+        """The email as it was written, for the sandboxed frame in the reader. Served from the local index."""
+        if token and not secrets.compare_digest(t, token):
+            raise HTTPException(401, "Unauthorized")
+        row = con.execute("SELECT * FROM messages WHERE id=?", (msg_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Not found")
+        rec = {k: row[k] for k in ("id", "subject", "sender_name", "sender_email", "date", "folder", "body", "body_html")}
+        rec["body_html"] = rec["body_html"] or ""
+        rec["recipients"] = [dict(r) for r in con.execute("SELECT kind, name, email FROM recipients WHERE msg_id=?", (msg_id,))]
+        rec["attachments"] = [dict(r) for r in con.execute("SELECT orig_name, rel_path, size FROM attachments WHERE msg_id=?", (msg_id,))]
+        return Response(readable.render_page(rec, links=False), media_type="text/html; charset=utf-8")
+
+    @app.post("/api/attachments/open")
+    def open_attachment(body: dict, con=Depends(get_con)):
+        """Open an attachment with the program Windows uses for that file type. Programs and scripts are refused
+        (they can be saved instead)."""
+        path = str(body.get("path", ""))
+        if not con.execute("SELECT 1 FROM attachments WHERE rel_path=?", (path,)).fetchone():
+            raise HTTPException(404, "Not found")
+        name = safe_filename(get_store().norm(path).rsplit("/", 1)[-1])
+        ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+        if ext in UNSAFE_TO_OPEN:
+            raise HTTPException(400, f"For safety, .{ext} files are not opened from here. Use Save instead.")
+        data = get_store().read(path)
+        folder = Path(tempfile.gettempdir()) / "EmailArchive-open" / hashlib.sha256(path.encode()).hexdigest()[:12]
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / name
+        target.write_bytes(data)
+        try:
+            open_file(str(target))
+        except OSError as exc:
+            raise HTTPException(500, f"Could not open the file: {exc}")
+        return {"opened": name}
+
+    @app.get("/api/localfs")
+    def localfs(path: str = "", files_ext: str = ""):
+        """Folders (and optionally .pst files) on this computer or reachable network shares, for the in-app picker.
+        Folder names only; no file contents are read."""
+        return list_local(path, files_ext == "pst")
+
     @app.get("/api/attachments/download")
     def download(path: str, con=Depends(get_con)):
         if not con.execute("SELECT 1 FROM attachments WHERE rel_path=?", (path,)).fetchone():
@@ -298,26 +393,11 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
     def delete(body: dict, con=Depends(get_con)):
         return files.delete(con, get_store(), body["path"], confirm=body.get("confirm") is True)
 
-    @app.post("/api/files/upgrade-layout")
-    def upgrade_layout(body: dict):
+    @app.post("/api/files/remove-old-format")
+    def remove_old_format(body: dict, con=Depends(get_con)):
         if body.get("confirm") is not True:
-            raise HTTPException(400, "Converting the archive must be confirmed")
-        store = get_store()
-        job_id = secrets.token_hex(6)
-        jobs[job_id] = {"status": "running", "phase": "converting", "processed": 0, "started": time.time(), "file": "archive"}
-
-        def run():
-            con = db.connect(cfg.index_path)
-            try:
-                res = files.upgrade_layout(con, store, progress=lambda i: jobs[job_id].update(i))
-                jobs[job_id].update(status="done", result=res)
-            except Exception as exc:
-                traceback.print_exc()
-                jobs[job_id].update(status="error", error=str(exc))
-            finally:
-                con.close()
-        threading.Thread(target=run, daemon=True).start()
-        return {"job": job_id}
+            raise HTTPException(400, "Removing old files must be confirmed")
+        return files.remove_old_format(con, get_store())
 
     @app.post("/api/files/verify")
     def verify(con=Depends(get_con)):
