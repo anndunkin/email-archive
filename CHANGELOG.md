@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.3
+
+### Fixed
+- The Browse buttons did nothing. The file-dialog helper exposed the window object to the page, which blocked its functions. Only the two pickers are exposed now, and a failed dialog shows a message instead of failing silently.
+
 ## 0.5.2
 
 ### Fixed

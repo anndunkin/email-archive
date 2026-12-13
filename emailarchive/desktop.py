@@ -6,14 +6,17 @@ import os, sys, threading, time, traceback
 class PickerApi:
     """Methods the page can call as window.pywebview.api.pick_file() etc. Only returns a path the user chose."""
 
+    # Only pick_file and pick_folder may be public: pywebview walks every public attribute, so holding the
+    # window in a public attribute made it try to expose the whole window object (and Browse did nothing).
     def __init__(self):
-        self.window = None
+        self._window = None
 
     def _dialog(self, kind, **kw):
         import webview
         fd = getattr(webview, "FileDialog", None)
         mode = getattr(fd, kind) if fd else getattr(webview, kind + "_DIALOG")
-        res = self.window.create_file_dialog(mode, **kw) if self.window else None
+        win = self._window or (webview.windows[0] if webview.windows else None)
+        res = win.create_file_dialog(mode, **kw) if win else None
         return str(res[0]) if res else ""
 
     def pick_file(self):
@@ -45,7 +48,7 @@ def run_window(url, title, stop_server, config_dir):
             webview.settings["ALLOW_DOWNLOADS"] = True
         except (AttributeError, TypeError, KeyError):  # older versions have no settings table
             log_problem(config_dir, "note: this pywebview has no download setting")
-        api.window = webview.create_window(title, url, js_api=api, width=1280, height=860, min_size=(480, 480))
+        api._window = webview.create_window(title, url, js_api=api, width=1280, height=860, min_size=(480, 480))
         webview.start()
     except Exception:
         log_problem(config_dir, "native window unavailable (start): " + traceback.format_exc())

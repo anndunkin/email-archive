@@ -13,9 +13,9 @@ def test_picker_returns_choice_or_empty(monkeypatch):
     fake = types.SimpleNamespace(FileDialog=types.SimpleNamespace(OPEN="open", FOLDER="folder"))
     monkeypatch.setitem(sys.modules, "webview", fake)
     api = desktop.PickerApi()
-    api.window = FakeWindow(("C:\\mail\\a.pst",))
-    assert api.pick_file() == "C:\\mail\\a.pst" and api.window.calls[0][0] == "open"
-    api.window = FakeWindow(None)
+    api._window = FakeWindow(("C:\\mail\\a.pst",))
+    assert api.pick_file() == "C:\\mail\\a.pst" and api._window.calls[0][0] == "open"
+    api._window = FakeWindow(None)
     assert api.pick_folder() == ""
 
 
@@ -43,3 +43,10 @@ def test_server_only_mode_starts(tmp_path):
         assert r.status == 200
     finally:
         p.terminate(); p.wait(10)
+
+
+def test_only_the_two_pickers_are_exposed():
+    # pywebview exposes every public attribute recursively; anything else (such as the window) breaks Browse
+    api = desktop.PickerApi()
+    api._window = FakeWindow(None)
+    assert [n for n in dir(api) if not n.startswith("_")] == ["pick_file", "pick_folder"]

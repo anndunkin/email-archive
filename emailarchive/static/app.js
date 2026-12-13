@@ -212,8 +212,12 @@ function enableNative() {
   document.querySelectorAll("button.native").forEach(b => {
     b.hidden = false;
     b.onclick = async () => {
-      const api = window.pywebview.api, p = await (b.dataset.pick === "folder" ? api.pick_folder() : api.pick_file());
-      if (p) document.getElementById(b.dataset.target).value = p;
+      try {
+        const api = window.pywebview.api;
+        if (!api || !api.pick_file) throw new Error("The file dialog is not available in this window. Type the path instead.");
+        const p = await (b.dataset.pick === "folder" ? api.pick_folder() : api.pick_file());
+        if (p) document.getElementById(b.dataset.target).value = p;
+      } catch (x) { alert(x.message || String(x)); }
     };
   });
 }
