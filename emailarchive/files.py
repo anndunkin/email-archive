@@ -1,7 +1,7 @@
 """File management for the store: browse, rename, move, delete, verify, repair."""
 import json
 
-from . import ingest
+from . import filetypes, ingest, readable
 from .store import Store, StoreError, safe_filename
 
 
@@ -72,8 +72,14 @@ def verify(con, store: Store) -> dict:
     store.refresh()  # never trust a cached folder listing for a verification
     problems = []
     checked = 0
-    for r in con.execute("SELECT id, rel_path FROM messages"):
+    for r in con.execute("SELECT id, rel_path, readable_path FROM messages"):
         checked += 1
+        if r["readable_path"]:
+            try:
+                if not store.exists(r["readable_path"]):
+                    problems.append({"type": "missing_readable", "path": r["readable_path"]})
+            except StoreError:
+                problems.append({"type": "bad_path", "path": r["readable_path"]})
         try:
             if not store.exists(r["rel_path"]):
                 problems.append({"type": "missing_message", "path": r["rel_path"]})
@@ -93,19 +99,21 @@ def verify(con, store: Store) -> dict:
         except StoreError:
             problems.append({"type": "bad_path", "path": a["rel_path"]})
     known = {r[0] for r in con.execute("SELECT rel_path FROM messages")} | \
+            {r[0] for r in con.execute("SELECT readable_path FROM messages")} | \
             {r[0] for r in con.execute("SELECT rel_path FROM attachments")}
     orphans = [p for p in store.walk_files("") if p not in known]
     return {"checked": checked, "problems": problems, "unindexed_files": orphans, "ok": not problems}
 
 
 def repair(con, store: Store, my_addresses=()) -> dict:
-    """Rebuild the index from the message files on the store (the files are the source of truth).
-    Entries for missing attachment files are reported."""
+    """Rebuild the index from the message records on the store (the files are the source of truth).
+    Reads _data/ and, for archives made before 0.6, the old messages/**/*.json records."""
     mine = {a.lower() for a in my_addresses}
     for t in ("messages", "recipients", "attachments", "addresses", "postal", "msg_fts"):
         con.execute(f"DELETE FROM {t}")  # nosec B608 - fixed table names
     rebuilt, bad, missing = 0, [], []
-    for rel in sorted(p for p in store.walk_files("messages") if p.endswith(".json")):
+    recs = sorted(p for d in ("_data", "messages") for p in store.walk_files(d) if p.endswith(".json"))
+    for rel in recs:
         try:
             r = json.loads(store.read(rel).decode("utf-8"))
             r.setdefault("is_mine", 0)
@@ -114,9 +122,55 @@ def repair(con, store: Store, my_addresses=()) -> dict:
             for a in r["attachments"]:
                 if not store.exists(a["rel_path"]):
                     missing.append(a["rel_path"])
-            ingest.index_record(con, r, rel)
+            trel = readable.readable_path(r)
+            ingest.index_record(con, r, rel, None, trel if store.exists(trel) else "")
             rebuilt += 1
         except Exception as exc:
             bad.append({"path": rel, "error": str(exc)})
     con.commit()
     return {"messages_rebuilt": rebuilt, "unreadable": bad, "missing_attachments": sorted(set(missing))}
+
+
+def upgrade_layout(con, store: Store, progress=None) -> dict:
+    """Convert an archive made before 0.6 to the readable layout: a text file per message, the machine record
+    moved to _data/, and attachments without an extension given one that matches their content."""
+    report = progress or (lambda info: None)
+    rows = con.execute("SELECT id, rel_path FROM messages WHERE rel_path LIKE 'messages/%' "
+                       "OR readable_path IS NULL OR readable_path=''").fetchall()
+    done = converted = renamed = 0
+    failed = []
+    for row in rows:
+        done += 1
+        try:
+            rec = json.loads(store.read(row["rel_path"]).decode("utf-8"))
+            changed = False
+            for a in rec["attachments"]:
+                if "." in a["orig_name"].rsplit("/", 1)[-1] and a["rel_path"].rsplit(".", 1)[-1] != a["rel_path"]:
+                    continue
+                if not store.exists(a["rel_path"]):
+                    continue
+                new_name = filetypes.with_extension(a["rel_path"].rsplit("/", 1)[1], store.read(a["rel_path"]))
+                dst = a["rel_path"].rsplit("/", 1)[0] + "/" + new_name
+                if new_name != a["rel_path"].rsplit("/", 1)[1]:
+                    n = 2
+                    base, dot, ext = dst.rpartition(".")
+                    while store.exists(dst):
+                        dst = f"{base} ({n}).{ext}"
+                        n += 1
+                    store.move(a["rel_path"], dst)
+                    con.execute("UPDATE attachments SET rel_path=? WHERE rel_path=?", (dst, a["rel_path"]))
+                    a["rel_path"] = dst
+                    renamed += 1
+                    changed = True
+            jrel, trel = store.write_message(rec)
+            if row["rel_path"] != jrel and store.exists(row["rel_path"]):
+                store.delete(row["rel_path"])
+            con.execute("UPDATE messages SET rel_path=?, readable_path=? WHERE id=?", (jrel, trel, row["id"]))
+            converted += 1
+        except Exception as exc:
+            failed.append({"path": row["rel_path"], "error": str(exc)})
+        if done % 20 == 0:
+            con.commit()
+        report({"phase": "converting", "processed": done, "expected": len(rows), "added": converted})
+    con.commit()
+    return {"messages_converted": converted, "attachments_renamed": renamed, "failed": failed}

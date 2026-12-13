@@ -97,7 +97,7 @@ def test_full_flow_over_remote(rclient, nas):
             break
         time.sleep(0.1)
     assert j["status"] == "done" and j["result"]["added"] == 1, j
-    assert any(p.startswith("/Shared/Mail/messages/") for p in nas.st["fs"])
+    assert any(p.startswith("/Shared/Mail/messages/") and p.endswith(".txt") for p in nas.st["fs"])
     hits = rclient.get("/api/search", params={"q": "sample"}).json()
     assert hits["results"] if "results" in hits else hits
     first = (hits["results"] if "results" in hits else hits)[0]
@@ -105,7 +105,7 @@ def test_full_flow_over_remote(rclient, nas):
     assert rclient.post("/api/files/verify").json()["ok"] is True
     assert rclient.get("/api/files").json()
     # losing a file on the NAS is detected
-    victim = next(p for p in nas.st["fs"] if p.startswith("/Shared/Mail/messages/") and nas.st["fs"][p] is not None)
+    victim = next(p for p in nas.st["fs"] if p.startswith("/Shared/Mail/_data/") and nas.st["fs"][p] is not None)
     del nas.st["fs"][victim]
     v = rclient.post("/api/files/verify").json()
     assert not v["ok"] and v["problems"][0]["type"] == "missing_message"

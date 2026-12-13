@@ -9,6 +9,7 @@ from typing import Iterator, List, Optional
 
 import pypff
 
+from .filetypes import with_extension
 from .htmltext import html_to_text
 from .rtf import is_rtf, rtf_to_text
 
@@ -17,6 +18,7 @@ from .rtf import is_rtf, rtf_to_text
 class RawAttachment:
     name: str
     data: bytes
+    embedded: bool = False  # an attached message; libpff cannot hand it over as a file
 
 
 @dataclass
@@ -83,9 +85,18 @@ def _attachments(m) -> list:
                 if e.entry_type in (0x3707, 0x3704):
                     name = _u16(e.data)
                     break
+        method = 0
+        if a.number_of_record_sets:
+            for e in a.get_record_set(0).entries:
+                if e.entry_type == 0x3705 and e.data:
+                    method = int.from_bytes(e.data[:4], "little")
+        name = name or f"attachment_{i + 1}"
+        if method == 5:  # embedded message
+            out.append(RawAttachment(name, b"", embedded=True))
+            continue
         size = a.size or 0
         data = a.read_buffer(size) if size else b""
-        out.append(RawAttachment(name or f"attachment_{i + 1}", data or b""))
+        out.append(RawAttachment(with_extension(name, data or b""), data or b""))
     return out
 
 
@@ -129,6 +140,18 @@ def _convert(m, folder: str) -> RawMessage:
                       sender_email=s_email.lower(), date=date,
                       message_id=hdr("Message-ID").strip(), recipients=recs,
                       body=body, body_format=fmt, body_rtf=rtf_src, attachments=_attachments(m))
+
+
+def count_messages(path: str) -> int:
+    """Number of messages in the file (a quick folder walk), used to show real progress."""
+    f = pypff.file()
+    f.open(str(path))
+    try:
+        def n(fo):
+            return fo.number_of_sub_messages + sum(n(fo.get_sub_folder(j)) for j in range(fo.number_of_sub_folders))
+        return n(f.get_root_folder())
+    finally:
+        f.close()
 
 
 def read_pst(path: str) -> Iterator[RawMessage]:

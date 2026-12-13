@@ -6,7 +6,9 @@ Searchable archive for old email held in `.pst` files. Python (FastAPI + SQLite 
 
 ## How it stores data
 - Search index (`index.db`) and settings live locally (`%APPDATA%\EmailArchive`) for speed.
-- Messages (`messages/<year>/<id>.json`) and attachments (`attachments/<original name>`) live in the store location, which can be any folder, mapped drive, UNC path (`\\nas\share\mail`) or Docker mount. Set it under Settings.
+- Each message is saved twice: a readable text file (`messages/<year>/<month>/<date time> - <subject> - <id>.txt`, opens in any program) and a technical record used for rebuilding the index (`_data/<year>/<id>.json`). Attachments live in `attachments/<original name>`; a missing extension is added from the file content. Attached emails cannot be extracted and are listed in the message file instead. Both live in the store location, which can be any folder, mapped drive, UNC path (`\\nas\share\mail`) or Docker mount. Set it under Settings.
+- Older archives (0.5.x and earlier): Files tab, "Make older archive files readable".
+- Ingest shows progress: file check, message count, then messages processed, new/duplicate/attachment counts, current folder and time left.
 - The files are the source of truth: Repair rebuilds the whole index from them.
 
 ## Features
@@ -29,7 +31,7 @@ NAS / Docker: `EMAILARCHIVE_TOKEN=<long random value> docker compose up -d` (edi
 ## Security
 Binds to localhost by default; bearer-token auth for network use; mutating requests need a custom header (CSRF); strict CSP, no inline script; all store paths validated against traversal; parameterized SQL and sanitized FTS queries; CSV formula-injection neutralized; destructive actions need confirmation. CI runs tests, `bandit` and `pip-audit`.
 
-## Home and away NAS access (v0.5.4)
+## Home and away NAS access (v0.6.0)
 Settings hold two locations. Home is a folder, drive or SMB path. Away is your UGREENlink address
 (for example `https://ug.link/yourid`), the NAS username, and the folder on the NAS. At startup the app asks
 whether you are on your home network. Away mode asks for your password and one-time code each session and never
@@ -52,7 +54,7 @@ use a browser tab instead (this is also the automatic fallback if the window can
 Download `EmailArchiveSetup-<version>.exe` from the Releases page and run it (no administrator rights needed).
 Uninstalling keeps your index and settings.
 
-## Known limits (v0.5.4)
+## Known limits (v0.6.0)
 - Mailing-address detection is US-format only. Addresses in bodies are exported as separate entries, not attached to a person.
 - Password-protected PSTs, multi-location storage, EML/MBOX export and moving the whole archive root are not included yet.
 - Message bodies are stored as plain text (HTML and RTF converted). Inline images and RTF formatting are not rendered.

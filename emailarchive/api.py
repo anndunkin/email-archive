@@ -1,4 +1,4 @@
-import json, os, secrets, shutil, tempfile, threading, traceback
+import json, os, secrets, shutil, tempfile, threading, time, traceback
 from pathlib import Path
 from urllib.parse import quote
 
@@ -177,9 +177,9 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
     def run_job(job_id, pst_path, store, cleanup=None, force=False, display_name=None):
         con = db.connect(cfg.index_path)
         try:
-            jobs[job_id].update(status="hashing")
+            jobs[job_id].update(status="hashing", phase="hashing")
             res = ingest.ingest_pst(con, store, pst_path, cfg.my_addresses,
-                                    progress=lambda n: jobs[job_id].update(status="running", processed=n),
+                                    progress=lambda i: jobs[job_id].update(i, status="hashing" if i["phase"] == "hashing" else "running"),
                                     force=force, display_name=display_name)
             jobs[job_id].update(status="done", result=res)
         except ingest.AlreadyIngested as dup:
@@ -197,7 +197,8 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
     def start(pst_path, cleanup=None, force=False, display_name=None):
         store = get_store()
         job_id = secrets.token_hex(6)
-        jobs[job_id] = {"status": "queued", "processed": 0, "file": display_name or Path(pst_path).name}
+        jobs[job_id] = {"status": "queued", "phase": "queued", "processed": 0, "started": time.time(),
+                        "file": display_name or Path(pst_path).name}
         threading.Thread(target=run_job, args=(job_id, pst_path, store, cleanup, force, display_name), daemon=True).start()
         return {"job": job_id}
 
@@ -252,7 +253,7 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
     def job(job_id: str):
         if job_id not in jobs:
             raise HTTPException(404, "Unknown job")
-        return jobs[job_id]
+        return {**jobs[job_id], "elapsed": round(time.time() - jobs[job_id].get("started", time.time()), 1)}
 
     # ---- search / read ------------------------------------------------------------------
     @app.get("/api/search")
@@ -268,7 +269,7 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
             raise HTTPException(404, "Not found")
         rec = [dict(r) for r in con.execute("SELECT kind, name, email FROM recipients WHERE msg_id=?", (msg_id,))]
         att = [dict(r) for r in con.execute("SELECT orig_name, rel_path, size, sha256 FROM attachments WHERE msg_id=?", (msg_id,))]
-        return {k: row[k] for k in ("id", "message_id", "subject", "sender_name", "sender_email", "date", "folder", "body")} | \
+        return {k: row[k] for k in ("id", "message_id", "subject", "sender_name", "sender_email", "date", "folder", "body", "readable_path")} | \
                {"recipients": rec, "attachments": att}
 
     @app.get("/api/attachments/download")
@@ -296,6 +297,27 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
     @app.post("/api/files/delete")
     def delete(body: dict, con=Depends(get_con)):
         return files.delete(con, get_store(), body["path"], confirm=body.get("confirm") is True)
+
+    @app.post("/api/files/upgrade-layout")
+    def upgrade_layout(body: dict):
+        if body.get("confirm") is not True:
+            raise HTTPException(400, "Converting the archive must be confirmed")
+        store = get_store()
+        job_id = secrets.token_hex(6)
+        jobs[job_id] = {"status": "running", "phase": "converting", "processed": 0, "started": time.time(), "file": "archive"}
+
+        def run():
+            con = db.connect(cfg.index_path)
+            try:
+                res = files.upgrade_layout(con, store, progress=lambda i: jobs[job_id].update(i))
+                jobs[job_id].update(status="done", result=res)
+            except Exception as exc:
+                traceback.print_exc()
+                jobs[job_id].update(status="error", error=str(exc))
+            finally:
+                con.close()
+        threading.Thread(target=run, daemon=True).start()
+        return {"job": job_id}
 
     @app.post("/api/files/verify")
     def verify(con=Depends(get_con)):

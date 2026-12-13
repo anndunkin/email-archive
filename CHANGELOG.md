@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0
+
+### Added
+- Ingest progress: a progress bar with file-check, counting and import steps, messages done of total, new/duplicate/attachment counts, current folder and time remaining. The page responds the moment Ingest is clicked.
+- Readable message files: each email is saved as a text file named by date and subject.
+- "Make older archive files readable" converts archives made by earlier versions.
+
+### Changed
+- Technical message records moved from `messages/` to `_data/`. Verify checks the readable files too; Repair reads both layouts.
+- Attachments without a file extension get one based on their content.
+- Attached emails are listed in the message file rather than saved as unopenable files.
+
 ## 0.5.4
 
 ### Changed

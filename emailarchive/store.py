@@ -75,10 +75,14 @@ class Store:
     def listdir(self, rel=""): return self._do(self.backend.listdir, self.norm(rel) if rel else "")
     def walk_files(self, rel=""): return self._do(lambda r: list(self.backend.walk_files(r)), self.norm(rel) if rel else "")
 
-    def write_message(self, msg_id: str, year: str, record: dict) -> str:
-        rel = f"messages/{year or 'unknown'}/{msg_id}.json"
-        self._do(self.backend.write, rel, json.dumps(record, ensure_ascii=False, indent=1).encode("utf-8"))
-        return rel
+    def write_message(self, record: dict):
+        """Write the machine record (_data/) and the readable text file (messages/). Returns (json_rel, text_rel)."""
+        from . import readable
+        jrel = readable.json_path(record["id"], record.get("date", ""))
+        trel = readable.readable_path(record)
+        self._do(self.backend.write, jrel, json.dumps(record, ensure_ascii=False, indent=1).encode("utf-8"))
+        self._do(self.backend.write, trel, readable.render_text(record))
+        return jrel, trel
 
     def write_attachment(self, name: str, data: bytes):
         """Save with the original name; same name + same bytes reuses the file,

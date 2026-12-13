@@ -77,7 +77,7 @@ def test_full_flow_through_app(dav, tmp_path):
             break
         time.sleep(0.1)
     assert j["status"] == "done" and j["result"]["added"] == 1
-    assert list((dav["root"] / "Mail/Archive/messages").rglob("*.json"))
+    assert list((dav["root"] / "Mail/Archive/_data").rglob("*.json"))
     assert c.post("/api/files/verify").json()["ok"] is True
     # password is never stored
     assert b"s3cret" not in cfg.path.read_bytes()

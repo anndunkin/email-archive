@@ -30,6 +30,8 @@ def connect(path) -> sqlite3.Connection:
     for col, typ in (("name", "TEXT"), ("size", "INTEGER"), ("sha256", "TEXT"), ("status", "TEXT")):
         if col not in cols:  # upgrade from 0.1.0
             con.execute(f"ALTER TABLE sources ADD COLUMN {col} {typ}")  # nosec B608 - fixed column names
+    if "readable_path" not in {r[1] for r in con.execute("PRAGMA table_info(messages)")}:  # upgrade from 0.5.x
+        con.execute("ALTER TABLE messages ADD COLUMN readable_path TEXT")
     con.execute("UPDATE sources SET status='complete' WHERE status IS NULL")
     con.execute("UPDATE sources SET name = path WHERE name IS NULL")
     con.commit()

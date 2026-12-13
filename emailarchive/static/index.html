@@ -19,7 +19,8 @@
  <form id="pathform"><input id="pstpath" placeholder="Path to .pst (local, mapped drive, or \\nas\share\file.pst)" size="60"><button type="button" class="native" data-pick="file" data-target="pstpath" hidden>Browse…</button><button>Import from path</button></form>
  <form id="upform"><input type="file" id="pstfile" accept=".pst"><button>Upload and import</button></form>
  <label class="inline"><input type="checkbox" id="force"> Import again even if this exact file was already ingested</label>
- <pre id="jobstatus"></pre>
+ <progress id="jobbar" max="100" value="0" hidden style="width:100%"></progress>
+ <pre id="jobstatus" aria-live="polite"></pre>
  <h2>Check before you hand over files</h2>
  <p>Enter a .pst file or a folder of .pst files to see which have already been ingested. Files are compared by content, so renamed copies are recognized.</p>
  <form id="checkform"><input id="checkpath" placeholder="File or folder path" size="60"><button type="button" class="native" data-pick="file" data-target="checkpath" hidden>File…</button><button type="button" class="native" data-pick="folder" data-target="checkpath" hidden>Folder…</button><button>Check</button></form>
@@ -29,7 +30,7 @@
 </section>
 <section id="tab-files" hidden>
  <h2>Archive files</h2><div id="crumb"></div>
- <div class="actions"><button id="verify">Verify archive</button><button id="repair">Repair index</button></div>
+ <div class="actions"><button id="verify">Verify archive</button><button id="repair">Repair index</button><button id="upgrade">Make older archive files readable</button></div>
  <table id="filetable"></table><pre id="fileout"></pre>
 </section>
 <section id="tab-addresses" hidden>

@@ -144,15 +144,39 @@ async function loadSources() {
     el("td", {className: "num", textContent: x.total}), el("td", {className: "num", textContent: x.added}),
     el("td", {className: "num", textContent: x.duplicates}), el("td", {textContent: x.status}))));
 }
+const fmtTime = sec => { sec = Math.max(0, Math.round(sec)); return Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0"); };
+function describeJob(j) {
+  const n = v => Number(v || 0).toLocaleString();
+  const lines = [j.file ? "File: " + j.file : ""];
+  let pct = null;
+  if (j.status === "queued") lines.push("Starting...");
+  else if (j.phase === "hashing") {
+    pct = j.bytes_total ? 100 * j.bytes_done / j.bytes_total : null;
+    lines.push(`Step 1 of 3: checking the file (${fmtSize(j.bytes_done || 0)} of ${fmtSize(j.bytes_total || 0)})`);
+  } else if (j.phase === "counting") lines.push("Step 2 of 3: counting messages...");
+  else if (j.phase === "importing" || j.phase === "converting") {
+    const label = j.phase === "importing" ? "Step 3 of 3: importing" : "Converting";
+    if (j.expected) { pct = 100 * j.processed / j.expected; lines.push(`${label}: ${n(j.processed)} of ${n(j.expected)} messages (${Math.floor(pct)}%)`); }
+    else lines.push(`${label}: ${n(j.processed)} messages`);
+    if (j.phase === "importing") lines.push(`New ${n(j.added)}, duplicates ${n(j.duplicates)}, attachments saved ${n(j.attachments)}`);
+    if (j.folder) lines.push("Folder: " + j.folder);
+    if (j.expected && j.processed > 0 && j.processed < j.expected) lines.push(`Elapsed ${fmtTime(j.elapsed)}, about ${fmtTime(j.elapsed * (j.expected - j.processed) / j.processed)} left`);
+  }
+  if (j.status === "done" && j.result) { pct = 100; lines.push("Finished. " + JSON.stringify(j.result)); }
+  if (j.status === "error") lines.push("Error: " + j.error);
+  return {text: lines.filter(Boolean).join("\n"), pct};
+}
 async function runJob(r, onDone) {
-  const st = $("#jobstatus");
+  const st = $("#jobstatus"), bar = $("#jobbar");
+  st.textContent = "Starting..."; bar.hidden = false; bar.removeAttribute("value");
   const t = setInterval(async () => {
-    const j = await api("/api/jobs/" + r.job);
-    if (j.status === "skipped") st.textContent = `Skipped: ${j.file}\n${j.reason}.\nFirst imported ${j.previously.imported_at.replace("T", " ")} as ${j.previously.name} (${j.previously.total} messages). Tick the box above to import it again anyway.`;
-    else if (onDone) st.textContent = `${j.status}: ${j.processed || 0}/${j.total || "?"} file(s) checked`;
-    else st.textContent = JSON.stringify(j, null, 2);
-    if (["done", "error", "skipped"].includes(j.status)) { clearInterval(t); loadInfo(); loadSources(); if (onDone) onDone(j); }
-  }, 1000);
+    let j;
+    try { j = await api("/api/jobs/" + r.job); } catch (x) { st.textContent = "Waiting for the app... " + x.message; return; }
+    if (j.status === "skipped") { st.textContent = `Skipped: ${j.file}\n${j.reason}.\nFirst imported ${j.previously.imported_at.replace("T", " ")} as ${j.previously.name} (${j.previously.total} messages). Tick the box above to import it again anyway.`; bar.hidden = true; }
+    else if (onDone) { st.textContent = `${j.status}: ${j.processed || 0}/${j.total || "?"} file(s) checked`; bar.hidden = true; }
+    else { const d = describeJob(j); st.textContent = d.text; if (d.pct === null) bar.removeAttribute("value"); else bar.value = d.pct; }
+    if (["done", "error", "skipped"].includes(j.status)) { clearInterval(t); if (!onDone && j.status !== "skipped") bar.hidden = j.status === "error"; loadInfo(); loadSources(); if (onDone) onDone(j); }
+  }, 500);
 }
 $("#pathform").onsubmit = async e => { e.preventDefault(); try { runJob(await post("/api/ingest/path", {path: $("#pstpath").value, force: $("#force").checked})); } catch (x) { alert(x.message); } };
 $("#upform").onsubmit = async e => {
@@ -222,3 +246,8 @@ function enableNative() {
   });
 }
 if (window.pywebview) enableNative(); else window.addEventListener("pywebviewready", enableNative);
+
+$("#upgrade").onclick = async () => {
+  if (!confirm("Convert the older archive files? Each message gets a readable text file, the technical records move to a _data folder, and attachments without a file extension are renamed to match their content. Nothing is deleted except the old technical files that were moved. Continue?")) return;
+  try { runJob(await post("/api/files/upgrade-layout", {confirm: true})); } catch (x) { alert(x.message); }
+};

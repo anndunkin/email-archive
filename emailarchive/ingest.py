@@ -3,7 +3,7 @@ import hashlib
 from pathlib import Path
 
 from . import extract
-from .pst_reader import RawMessage, read_pst
+from .pst_reader import RawMessage, count_messages, read_pst
 from .store import Store
 
 
@@ -42,21 +42,29 @@ def find_source(con, sha256: str):
     return dict(r) if r else None
 
 
-def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, force=False, display_name=None,
-               hash_progress=None) -> dict:
+def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, force=False, display_name=None) -> dict:
     """Import one PST. A file whose content hash was already imported is refused unless force=True.
-    Files are identified by content, so a renamed or copied PST is still recognised."""
+    Files are identified by content, so a renamed or copied PST is still recognised.
+    progress(info) receives a dict: phase (hashing | counting | importing), plus counts for that phase."""
+    report = progress or (lambda info: None)
     p = Path(pst_path)
-    digest = file_sha256(p, hash_progress)
+    size = p.stat().st_size
+    report({"phase": "hashing", "bytes_done": 0, "bytes_total": size})
+    digest = file_sha256(p, lambda done: report({"phase": "hashing", "bytes_done": done, "bytes_total": size}))
     prior = find_source(con, digest)
     if prior and not force:
         raise AlreadyIngested(prior)
+    report({"phase": "counting"})
+    try:
+        expected = count_messages(str(p))
+    except Exception:  # a damaged folder tree: carry on without a total
+        expected = 0
     mine = {a.lower() for a in my_addresses}
     total = added = dup = attached = 0
     now = dt.datetime.now().isoformat(timespec="seconds")
     cur = con.execute("INSERT INTO sources(path, name, size, sha256, status, imported_at, total, added, duplicates) "
                       "VALUES (?,?,?,?,?,?,0,0,0)",
-                      (str(p), display_name or p.name, p.stat().st_size, digest, "running", now))
+                      (str(p), display_name or p.name, size, digest, "running", now))
     source_id = cur.lastrowid
     con.commit()
     try:
@@ -65,23 +73,29 @@ def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, forc
             mid = msg_id_for(m)
             if con.execute("SELECT 1 FROM messages WHERE id=?", (mid,)).fetchone():
                 dup += 1
-                continue
-            atts = []
-            for a in m.attachments:
-                rel, h = store.write_attachment(a.name, a.data)
-                atts.append({"orig_name": a.name, "rel_path": rel, "size": len(a.data), "sha256": h})
-            attached += len(atts)
-            is_mine = int(m.sender_email in mine) if m.sender_email else 0
-            record = {"id": mid, "message_id": m.message_id, "subject": m.subject, "sender_name": m.sender_name,
-                      "sender_email": m.sender_email, "date": m.date, "folder": m.folder, "body": m.body,
-                      "body_format": m.body_format, **({"body_rtf": m.body_rtf} if m.body_rtf else {}),
-                      "recipients": [{"kind": k, "name": n, "email": e} for k, n, e in m.recipients],
-                      "attachments": atts, "is_mine": is_mine, "source": p.name}
-            rel = store.write_message(mid, m.date[:4], record)
-            index_record(con, record, rel, source_id)
-            added += 1
-            if progress:
-                progress(total)
+            else:
+                atts, embedded = [], []
+                for a in m.attachments:
+                    if a.embedded:
+                        embedded.append(a.name)
+                        continue
+                    rel, h = store.write_attachment(a.name, a.data)
+                    atts.append({"orig_name": a.name, "rel_path": rel, "size": len(a.data), "sha256": h})
+                attached += len(atts)
+                is_mine = int(m.sender_email in mine) if m.sender_email else 0
+                record = {"id": mid, "message_id": m.message_id, "subject": m.subject, "sender_name": m.sender_name,
+                          "sender_email": m.sender_email, "date": m.date, "folder": m.folder, "body": m.body,
+                          "body_format": m.body_format, **({"body_rtf": m.body_rtf} if m.body_rtf else {}),
+                          "recipients": [{"kind": k, "name": n, "email": e} for k, n, e in m.recipients],
+                          "attachments": atts, **({"embedded_messages": embedded} if embedded else {}),
+                          "is_mine": is_mine, "source": p.name}
+                jrel, trel = store.write_message(record)
+                index_record(con, record, jrel, source_id, trel)
+                added += 1
+            if total % 5 == 0 or total == expected:
+                con.commit()
+            report({"phase": "importing", "processed": total, "expected": expected, "added": added,
+                    "duplicates": dup, "attachments": attached, "folder": m.folder})
     except Exception:
         con.execute("UPDATE sources SET status='failed', total=?, added=?, duplicates=? WHERE id=?",
                     (total, added, dup, source_id))
@@ -118,12 +132,12 @@ def check_files(con, paths, progress=None):
     return out
 
 
-def index_record(con, r: dict, rel_path: str, source_id=None):
+def index_record(con, r: dict, rel_path: str, source_id=None, readable_path: str = ""):
     """Insert one stored message record into the index (used by ingest and rebuild)."""
     con.execute("INSERT OR REPLACE INTO messages(id,message_id,subject,sender_name,sender_email,date,folder,body,"
-                "has_attachments,is_mine,source_id,rel_path) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                "has_attachments,is_mine,source_id,rel_path,readable_path) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (r["id"], r["message_id"], r["subject"], r["sender_name"], r["sender_email"], r["date"], r["folder"],
-                 r["body"], int(bool(r["attachments"])), r.get("is_mine", 0), source_id, rel_path))
+                 r["body"], int(bool(r["attachments"])), r.get("is_mine", 0), source_id, rel_path, readable_path))
     con.execute("DELETE FROM msg_fts WHERE msg_id=?", (r["id"],))
     con.execute("INSERT INTO msg_fts(msg_id,subject,sender,body) VALUES (?,?,?,?)",
                 (r["id"], r["subject"], f'{r["sender_name"]} {r["sender_email"]}', r["body"]))
