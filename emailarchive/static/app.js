@@ -28,9 +28,18 @@ function chooseLocation(note) {
       try { await post("/api/location/home", {}); finish(true); }
       catch (x) { msg.textContent = "Warning: " + x.message + " Choose again, or fix the path in Settings."; ask(); }
     };
+    const settings = () => { finish(false); document.querySelector('#tabs button[data-tab="settings"]').click(); };
+    const local = async () => {
+      try { await post("/api/location/home", {allow_local: true}); finish(true); }
+      catch (x) { msg.textContent = "Warning: " + x.message; }
+    };
+    const setup = () => d.replaceChildren(el("h3", {textContent: "Choose where the archive files go"}),
+      el("p", {textContent: "No location has been chosen yet. Set your NAS folder in Settings. Otherwise files go on this computer's own disk: " + info.store_root}), msg,
+      el("div", {className: "row"}, el("button", {textContent: "Search only", onclick: () => finish(false)}),
+        el("button", {textContent: "Use this computer's disk", onclick: local}), el("button", {textContent: "Open Settings", onclick: settings})));
     const ask = () => d.replaceChildren(el("h3", {textContent: "Are you on your home network?"}),
       el("p", {textContent: "Home: files are read from " + info.store_root + ". Away: files are reached through your UGREENlink."}), msg,
-      el("div", {className: "row"}, el("button", {textContent: "Search only", onclick: () => finish(false)}),
+      el("div", {className: "row"}, el("button", {textContent: "Search only", onclick: () => finish(false)}), el("button", {textContent: "Open Settings", onclick: settings}),
         el("button", {textContent: "Away, on my VPN (WebDAV)", onclick: dav}),
         el("button", {textContent: "Away, via UGREENlink (old)", onclick: away}), el("button", {textContent: "Yes, at home", onclick: home})));
     const dav = () => {
@@ -65,7 +74,7 @@ function chooseLocation(note) {
       pw.focus();
     };
     d.addEventListener("cancel", e => { e.preventDefault(); finish(false); });
-    document.body.append(d); ask(); d.showModal();
+    document.body.append(d); (info.location.setup_needed ? setup : ask)(); d.showModal();
   });
   return locDialog;
 }
@@ -107,6 +116,7 @@ async function loadInfo() {
   $("#storeroot").value = i.store_root; $("#indexpath").textContent = i.index_path; $("#myaddr").value = i.my_addresses.join("\n");
   for (const [id, f] of [["csv", "csv"], ["vcf", "vcf"], ["json", "json"]]) $("#dl-" + id).onclick = e => dl(e, `/api/export/addresses.${f}`, `addresses.${f}`);
   $("#dl-style").onclick = e => dl(e, "/api/export/style-corpus.txt", "my-emails.txt");
+  return i;
 }
 async function dl(e, url, name) {
   e.preventDefault();
@@ -213,7 +223,7 @@ $("#repair").onclick = async () => {
   if (await confirmDialog("Rebuild the search index from the files in the archive? Files are not changed.")) $("#fileout").textContent = JSON.stringify(await post("/api/files/repair", {confirm: true}), null, 2);
 };
 $("#savesettings").onclick = async () => {
-  try { await post("/api/settings", {store_root: $("#storeroot").value, webdav_url: $("#davurl").value, webdav_username: $("#davuser").value, webdav_path: $("#davpath").value, webdav_verify_tls: !$("#davtls").checked, remote_link: $("#remlink").value, remote_username: $("#remuser").value, remote_path: $("#rempath").value, my_addresses: $("#myaddr").value.split("\n")}); $("#settingsmsg").textContent = "Saved."; loadInfo(); }
+  try { const saved = await post("/api/settings", {store_root: $("#storeroot").value, webdav_url: $("#davurl").value, webdav_username: $("#davuser").value, webdav_path: $("#davpath").value, webdav_verify_tls: !$("#davtls").checked, remote_link: $("#remlink").value, remote_username: $("#remuser").value, remote_path: $("#rempath").value, my_addresses: $("#myaddr").value.split("\n")}); $("#settingsmsg").textContent = saved.warning ? "Saved, but: " + saved.warning : "Saved."; loadInfo(); }
   catch (x) { $("#settingsmsg").textContent = x.message; }
 };
 $("#changeloc").onclick = () => chooseLocation("");
@@ -226,10 +236,20 @@ $("#browseroots").onclick = async () => {
     document.body.append(dlg); dlg.showModal();
   } catch (x) { alert("Sign in to the NAS in away mode first, then try again. (" + x.message + ")"); }
 };
-loadInfo().then(i => { if (!i.location.connected) chooseLocation(""); }).catch(() => {});
+// At startup connect to the home location (the NAS share). Ask only when that is not possible.
+async function connectAtStartup() {
+  const i = await loadInfo();
+  if (i.location.connected) return;
+  if (i.location.setup_needed) { await chooseLocation(""); return; }
+  $("#loc").textContent = "Connecting to " + i.store_root + "…";
+  try { await post("/api/location/home", {}); await loadInfo(); }
+  catch (x) { $("#loc").textContent = "No file location"; await chooseLocation("Could not connect at startup. " + x.message); }
+}
+connectAtStartup().catch(x => alert("Startup problem: " + x.message));
 
 // Native window only: Browse buttons use the system file dialogs.
 function enableNative() {
+  $("#upform").hidden = true;  // uploading copies the whole .pst to this computer's disk first; Browse reads it in place
   document.querySelectorAll("button.native").forEach(b => {
     b.hidden = false;
     b.onclick = async () => {

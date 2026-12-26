@@ -41,3 +41,17 @@ shown = ev("document.querySelectorAll('button.native:not([hidden])').length")
 print("exposed functions:", funcs, "| visible Browse buttons:", shown)
 if funcs != "pick_file,pick_folder" or not shown:
     sys.exit("Browse is not wired up in the native window")
+
+# Startup: ask for a location on fresh settings, connect without asking once one is set.
+expect = sys.argv[2] if len(sys.argv) > 2 else "setup"
+title = loc = ""
+for _ in range(20):
+    title = ev("(document.querySelector('dialog[open] h3')||{}).textContent||''")
+    loc = ev("document.querySelector('#loc').textContent")
+    if title or (loc or "").startswith("Home: "):
+        break
+    time.sleep(1)
+print("startup:", expect, "| dialog:", title, "| location:", loc)
+if (expect == "setup" and title != "Choose where the archive files go") or \
+        (expect == "connected" and (title or not loc.startswith("Home: "))):
+    sys.exit("The startup location check failed")

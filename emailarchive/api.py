@@ -2,7 +2,7 @@ import hashlib, json, os, secrets, shutil, sys, tempfile, threading, time, trace
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
+from fastapi import Body, Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -70,6 +70,22 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
             con.close()
 
     state = {"backend": None, "store": None, "mode": None}
+    on_nas = os.environ.get("EMAILARCHIVE_AUTOCONNECT") == "home"  # server running on the NAS itself
+
+    def setup_needed():
+        return cfg.uses_default_store and not on_nas and not cfg.data.get("allow_local_store")
+
+    def _busy():
+        return any(j["status"] in ("queued", "hashing", "running") for j in jobs.values())
+
+    def _connect_home():
+        try:
+            backend = LocalBackend(cfg.store_root)
+            backend.check()
+            _attach(backend, "home")
+        except (OSError, BackendError, StoreError) as e:
+            raise HTTPException(400, f"The home location is not reachable: {e}")
+        return {"mode": "home", "where": backend.describe()}
 
     def get_store():
         if state["store"] is None:
@@ -88,7 +104,7 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
             return override
         return ugos.resolve_base_url(ugos.alias_from_link(cfg.data.get("remote_link", "")))
 
-    if os.environ.get("EMAILARCHIVE_AUTOCONNECT") == "home":  # server running on the NAS itself
+    if on_nas:
         _attach(LocalBackend(cfg.store_root), "home")
 
     @app.middleware("http")
@@ -128,7 +144,7 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
         return {"version": __version__, "messages": c("messages"), "attachments": c("attachments"),
                 "addresses": c("addresses"), "postal": c("postal"), "store_root": str(cfg.store_root),
                 "index_path": str(cfg.index_path), "index_notice": _notice(), "my_addresses": cfg.my_addresses, "auth_required": bool(token),
-                "location": {"connected": state["store"] is not None, "mode": state["mode"],
+                "location": {"connected": state["store"] is not None, "mode": state["mode"], "setup_needed": setup_needed(),
                              "where": state["backend"].describe() if state["backend"] else ""},
                 "remote": {"link": cfg.data.get("remote_link", ""), "username": cfg.data.get("remote_username", ""),
                            "path": cfg.data.get("remote_path", "")},
@@ -162,19 +178,26 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
             webdav._check_url(kw["webdav_url"])
         if kw.get("remote_link"):
             ugos.alias_from_link(kw["remote_link"])  # validates; raises a 502-mapped error otherwise
+        moved = "store_root" in kw and Path(kw["store_root"]) != cfg.store_root
+        if moved and _busy():
+            raise HTTPException(409, "An import is running. Change the archive location after it finishes.")
         cfg.update(**kw)
+        if moved and state["mode"] in (None, "home"):  # use the new location now, never keep writing to the old one
+            state.update(backend=None, store=None, mode=None)
+            try:
+                _connect_home()
+            except HTTPException as e:
+                return {"ok": True, "warning": e.detail}
         return {"ok": True}
 
     # ---- archive location: home network or away ----------------------------------------
     @app.post("/api/location/home")
-    def location_home():
-        try:
-            backend = LocalBackend(cfg.store_root)
-            backend.check()
-        except (OSError, BackendError) as e:
-            raise HTTPException(400, f"The home location is not reachable: {e}")
-        _attach(backend, "home")
-        return {"mode": "home", "where": backend.describe()}
+    def location_home(body: dict = Body(default={})):
+        if setup_needed():
+            if body.get("allow_local") is not True:
+                raise HTTPException(400, "No archive location has been chosen yet. Set your NAS folder in Settings.")
+            cfg.update(allow_local_store=True)
+        return _connect_home()
 
     @app.post("/api/location/away")
     def location_away(body: dict):

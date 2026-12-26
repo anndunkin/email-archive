@@ -2,7 +2,7 @@
 
 Searchable archive for old email held in `.pst` files. Python (FastAPI + SQLite FTS5) with a browser UI. Runs as a Windows desktop app or as a Docker service on a NAS. No PHP.
 
-**Current release: v0.2.0**
+**Current release: v0.7.1**
 
 ## How it stores data
 - Search index (`index.db`) and settings live locally (`%APPDATA%\EmailArchive`) for speed.
@@ -33,14 +33,16 @@ NAS / Docker: `EMAILARCHIVE_TOKEN=<long random value> docker compose up -d` (edi
 ## Security
 Binds to localhost by default; bearer-token auth for network use; mutating requests need a custom header (CSRF); strict CSP, no inline script; all store paths validated against traversal; parameterized SQL and sanitized FTS queries; CSV formula-injection neutralized; destructive actions need confirmation. CI runs tests, `bandit` and `pip-audit`.
 
-## Home and away NAS access (v0.7.0)
+## Home and away NAS access (v0.7.1)
 Settings hold two locations. Home is a folder, drive or SMB path. Away is your UGREENlink address
-(for example `https://ug.link/yourid`), the NAS username, and the folder on the NAS. At startup the app asks
-whether you are on your home network. Away mode asks for your password and one-time code each session and never
+(for example `https://ug.link/yourid`), the NAS username, and the folder on the NAS. At startup the app
+connects to the home location by itself, and asks how to connect only if it cannot be reached. Until a home location is
+chosen it asks for one, and it never uses this computer's own disk without your say-so. A `\\nas\share` path is more
+dependable than a drive letter. Away mode asks for your password and one-time code each session and never
 stores them. If the chosen location is unreachable, the app warns and asks again.
 
 Away mode uses UGREEN's unofficial web file-manager API through the relay. It is slower, can break with a firmware
-update, and needs an account allowed to use the UGOS web UI. A WebDAV option is planned as the sturdier route.
+update, and needs an account allowed to use the UGOS web UI. WebDAV, below, is the sturdier route.
 
 ### WebDAV over your VPN (recommended)
 In UGOS: Control Panel, File Service, WebDAV, enable HTTPS (port 5006). Create an account that can reach only the
@@ -56,12 +58,11 @@ use a browser tab instead (this is also the automatic fallback if the window can
 Download `EmailArchiveSetup-<version>.exe` from the Releases page and run it (no administrator rights needed).
 Uninstalling keeps your index and settings.
 
-## Known limits (v0.7.0)
+## Known limits (v0.7.1)
 - Mailing-address detection is US-format only. Addresses in bodies are exported as separate entries, not attached to a person.
 - Password-protected PSTs, multi-location storage, EML/MBOX export and moving the whole archive root are not included yet.
-- Message bodies are stored as plain text (HTML and RTF converted). Inline images and RTF formatting are not rendered.
+- RTF formatting is converted to text, not rendered.
 - PSTs imported with 0.1.0 have no recorded hash; re-import them once (no duplicate messages result) so they can be recognized.
-- The Windows installer is built by the GitHub Actions workflow; it has not been run on Windows yet.
 
 ## Development
 ```

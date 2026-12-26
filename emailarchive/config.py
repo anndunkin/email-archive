@@ -37,6 +37,11 @@ class Config:
         return Path(self.data["store_root"])
 
     @property
+    def uses_default_store(self) -> bool:
+        """True until a location is chosen: files would go to the settings folder on this computer's own disk."""
+        return self.store_root == self.config_dir / "store"
+
+    @property
     def index_path(self) -> Path:
         return Path(self.data["index_path"])
 
@@ -52,7 +57,7 @@ class Config:
                 v = str(v).strip()
             elif k in ("webdav_url", "webdav_username", "webdav_path"):
                 v = str(v).strip()
-            elif k == "webdav_verify_tls":
+            elif k in ("webdav_verify_tls", "allow_local_store"):
                 v = bool(v)
             elif k == "my_addresses":
                 v = sorted({a.strip().lower() for a in v if a.strip()})

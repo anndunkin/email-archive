@@ -39,11 +39,11 @@ jobs:
             }
             if (-not $info) { if (Test-Path "$data\error.log") { Get-Content "$data\error.log" }; throw "app did not start (exited: $($p.HasExited))" }
             if ($info.version -ne $v) { throw "wrong version $($info.version)" }
-            $loc = Invoke-RestMethod -Method Post http://127.0.0.1:8765/api/location/home -Headers @{"X-Requested-With"="emailarchive"}
+            $loc = Invoke-RestMethod -Method Post http://127.0.0.1:8765/api/location/home -ContentType "application/json" -Body '{"allow_local":true}' -Headers @{"X-Requested-With"="emailarchive"}
             if ($loc.mode -ne "home") { throw "home location failed" }
             Stop-Process $p -Force; Start-Sleep 2
           }
-          function Test-Window {
+          function Test-Window($expect) {
             Remove-Item "$data\error.log" -ErrorAction SilentlyContinue
             $env:EMAILARCHIVE_DEBUG_PORT = "9222"
             $p = Start-Process "$dir\EmailArchive.exe" -PassThru
@@ -63,15 +63,16 @@ jobs:
             if (-not $ok) { throw "app did not start" }
             Write-Host "window handle: $handle title: $title"
             if ($handle -eq 0 -or $title -notlike "Email Archive*") { throw "no native window was shown" }
-            python packaging\check_native.py 9222
-            if ($LASTEXITCODE -ne 0) { throw "Browse buttons are not working in the native window" }
+            python packaging\check_native.py 9222 $expect
+            if ($LASTEXITCODE -ne 0) { throw "native window check failed" }
             Stop-Process $p -Force; Start-Sleep 2
           }
           Write-Host "== fresh install"
           Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=`"$dir`"" -Wait
           if (-not (Test-Path "$dir\EmailArchive.exe")) { throw "exe not installed" }
+          Test-Window "setup"       # no location chosen yet: must ask
           Start-App
-          Test-Window
+          Test-Window "connected"   # location chosen: must connect by itself
           Set-Content "$data\keepme.txt" "user data"
           Write-Host "== upgrade / repair over the existing install"
           Remove-Item "$dir\EmailArchive.exe" -Force   # simulate damage; installer must restore it

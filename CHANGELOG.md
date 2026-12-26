@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.1
+
+### Fixed
+- The app did not connect to the archive location at startup: a script error stopped the check silently. It now connects to the home location (such as a NAS share) when it opens, and asks only when that fails.
+- Saving a new archive location in Settings now takes effect at once. Before, files kept going to the old location.
+- The notice about re-importing after the 0.7.0 index reset never appeared, for the same reason.
+
+### Changed
+- Archive files are no longer put on this computer's own disk by default. The app asks for a location first.
+- The archive location cannot be changed while an import is running.
+- The desktop window no longer offers "Upload and import", which copied the whole .pst to this computer first. Use Browse, which reads it in place.
+
 ## 0.7.0
 
 ### Added
