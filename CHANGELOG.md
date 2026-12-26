@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.0
+
+### Changed
+- Import skips calendar entries that have no attachment, and shows how many were skipped. Entries with an attachment, and meeting invitations received as email, are still imported.
+- Changed dates of a recurring meeting are no longer listed as "attached emails" of a calendar entry.
+
+### Added
+- `tools/remove_calendar_entries.py` removes calendar entries imported by earlier versions, using the original .pst to tell which ones have attachments. It only reports unless run with `--apply`.
+
 ## 0.8.0
 
 ### Added

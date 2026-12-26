@@ -36,6 +36,13 @@ class RawMessage:
     body_html: str = ""  # original HTML body (sanitised before it is stored)
     body_rtf: str = ""  # original RTF, kept only when the text came from it
     attachments: List[RawAttachment] = field(default_factory=list)
+    message_class: str = ""  # Outlook item type, such as IPM.Note or IPM.Appointment
+
+    @property
+    def is_plain_calendar_entry(self) -> bool:
+        """A calendar entry with nothing attached. Meeting invitations (IPM.Schedule.*) are emails, not entries."""
+        c = self.message_class.upper()
+        return (c == "IPM.APPOINTMENT" or c.startswith("IPM.APPOINTMENT.")) and not self.attachments
 
 
 def _u16(b) -> str:
@@ -77,10 +84,34 @@ def _recipients(m) -> list:
     return out
 
 
-def _attachments(m) -> list:
+def _message_class(m) -> str:
+    for i in range(m.number_of_record_sets):
+        for e in m.get_record_set(i).entries:
+            if e.entry_type == 0x001A and e.data:
+                return _u16(e.data) if b"\x00" in e.data else _text(e.data)
+    return ""
+
+
+def _is_recurrence_change(entries: dict) -> bool:
+    """Outlook keeps each changed date of a recurring meeting as an embedded item. It is not an attachment:
+    newer files mark it hidden or as an exception, older ones just leave it without any name."""
+    def number(key):
+        return int.from_bytes((entries.get(key) or b"")[:4], "little")
+    if number(0x3705) != 5:
+        return False
+    if (entries.get(0x7FFE) or b"\0")[0] or number(0x7FFD) & 2:
+        return True
+    names = [_u16(entries.get(k)) if b"\x00" in (entries.get(k) or b"") else _text(entries.get(k)) for k in (0x3707, 0x3704, 0x3001)]
+    return not any(n.strip() and n.strip().lower() != "untitled" for n in names)
+
+
+def _attachments(m, calendar: bool = False) -> list:
     out = []
     for i in range(m.number_of_attachments):
         a = m.get_attachment(i)
+        if calendar and a.number_of_record_sets and _is_recurrence_change(
+                {e.entry_type: e.data for e in a.get_record_set(0).entries}):
+            continue
         name = a.long_filename or ""
         if not name and a.number_of_record_sets:
             for e in a.get_record_set(0).entries:
@@ -137,6 +168,7 @@ def _convert(m, folder: str) -> RawMessage:
                 body, fmt, rtf_src = "", "plain", ""
     html_src = _text(m.html_body)
     recs = _recipients(m)
+    cls = _message_class(m)
     if not recs and headers:
         for kind in ("to", "cc"):
             for n, a in email.utils.getaddresses([hdr(kind)]):
@@ -144,7 +176,8 @@ def _convert(m, folder: str) -> RawMessage:
     return RawMessage(folder=folder, subject=m.subject or "", sender_name=s_name,
                       sender_email=s_email.lower(), date=date,
                       message_id=hdr("Message-ID").strip(), recipients=recs,
-                      body=body, body_format=fmt, body_html=html_src, body_rtf=rtf_src, attachments=_attachments(m))
+                      body=body, body_format=fmt, body_html=html_src, body_rtf=rtf_src, message_class=cls,
+                      attachments=_attachments(m, cls.upper().startswith("IPM.APPOINTMENT")))
 
 
 def count_messages(path: str) -> int:
