@@ -121,7 +121,7 @@ async function loadInfo() {
 async function dl(e, url, name) {
   e.preventDefault();
   const h = {}; if (token) h.Authorization = "Bearer " + token;
-  const r = await fetch(url, {headers: h}); const a = el("a", {href: URL.createObjectURL(await r.blob()), download: name});
+  const r = await fetch(url, {headers: h}); if (!r.ok) throw new Error("Could not read the file (" + r.status + ")"); const a = el("a", {href: URL.createObjectURL(await r.blob()), download: name});
   document.body.append(a); a.click(); a.remove();
 }
 async function doSearch() {
@@ -135,12 +135,32 @@ async function doSearch() {
     el("div", {className: "snip", textContent: m.snippet || ""}))));
 }
 $("#sform").onsubmit = e => { e.preventDefault(); doSearch().catch(x => alert(x.message)); };
-async function openMsg(id) {
-  const m = await api("/api/messages/" + id), r = $("#reader"); r.replaceChildren();
+async function openAttachment(path, name) {
+  const note = el("div", {className: "toast", textContent: "Opening " + name + "…"}); document.body.append(note);
+  try { await post("/api/attachments/open", {path}); note.textContent = "Opened " + name; setTimeout(() => note.remove(), 2500); }
+  catch (x) { note.remove(); alert(x.message); }
+}
+const fileLink = (text, fn) => el("a", {href: "#", textContent: text, onclick: e => { e.preventDefault(); fn(); }});
+async function openMsg(id, target) {
+  const m = await api("/api/messages/" + id), r = target || $("#reader"); r.replaceChildren();
+  if (m.attachments.length) {
+    const box = el("div", {className: "attbox"}, el("strong", {textContent: `Attachments (${m.attachments.length}) - click a name to open it`}));
+    m.attachments.forEach(a => box.append(el("div", {className: "attrow"}, "📎 ", fileLink(`${a.orig_name} (${fmtSize(a.size)})`, () => openAttachment(a.rel_path, a.orig_name)),
+      el("button", {type: "button", textContent: "Open", onclick: () => openAttachment(a.rel_path, a.orig_name)}),
+      el("button", {type: "button", textContent: "Save as…", onclick: e => dl(e, "/api/attachments/download?path=" + encodeURIComponent(a.rel_path), a.rel_path.split("/").pop()).catch(x => alert(x.message))}))));
+    r.append(box);
+  }
   r.append(el("iframe", {src: `/view/${id}` + (token ? "?t=" + encodeURIComponent(token) : ""), sandbox: "", title: m.subject || "Message"}));
-  m.attachments.forEach(a => r.append(el("div", {className: "attrow"}, "📎 ", el("strong", {textContent: `${a.orig_name} (${fmtSize(a.size)})`}),
-    el("button", {type: "button", textContent: "Open", onclick: async () => { try { await post("/api/attachments/open", {path: a.rel_path}); } catch (x) { alert(x.message); } }}),
-    el("button", {type: "button", textContent: "Save as…", onclick: e => dl(e, "/api/attachments/download?path=" + encodeURIComponent(a.rel_path), a.rel_path.split("/").pop())}))));
+}
+async function openFile(i) {
+  if (i.path.startsWith("attachments/")) return openAttachment(i.path, i.name);
+  try {
+    const m = await api("/api/files/message?path=" + encodeURIComponent(i.path));
+    const body = el("div", {className: "msgview"}), d = el("dialog", {className: "wide"}, body,
+      el("div", {className: "row"}, el("button", {textContent: "Close", onclick: () => d.close()})));
+    document.body.append(d); d.addEventListener("close", () => d.remove()); d.showModal();
+    await openMsg(m.id, body);
+  } catch (x) { alert(x.message); }
 }
 async function loadSources() {
   const d = await api("/api/sources"), t = $("#sourcetable");
@@ -202,21 +222,46 @@ $("#checkform").onsubmit = async e => {
     });
   } catch (x) { alert(x.message); }
 };
+let filesReq = 0;
 async function loadFiles(path) {
-  const d = await api("/api/files?path=" + encodeURIComponent(path));
-  $("#crumb").textContent = "/" + d.path;
-  const t = $("#filetable"); t.replaceChildren(el("tr", {}, ...["Name", "Size", ""].map(h => el("th", {textContent: h}))));
-  if (d.path) t.append(el("tr", {}, el("td", {}, el("a", {href: "#", textContent: "..", onclick: e => { e.preventDefault(); loadFiles(d.path.split("/").slice(0, -1).join("/")); }}))));
-  d.items.forEach(i => {
+  const req = ++filesReq, crumb = $("#crumb"), t = $("#filetable");
+  // The way back is drawn first, so it works while a big folder loads and stays on screen while scrolling.
+  const parts = path ? path.split("/") : [];
+  crumb.replaceChildren(el("button", {type: "button", textContent: "⬆ Up", disabled: !path, onclick: () => loadFiles(parts.slice(0, -1).join("/"))}), " ", fileLink("Archive", () => loadFiles("")));
+  parts.forEach((p, n) => crumb.append(" / ", fileLink(p, () => loadFiles(parts.slice(0, n + 1).join("/")))));
+  const status = el("span", {className: "note", textContent: "  Loading…"}); crumb.append(status); t.replaceChildren();
+  let d;
+  try { d = await api("/api/files?path=" + encodeURIComponent(path)); }
+  catch (x) { if (req === filesReq) status.textContent = "  " + x.message; return; }
+  if (req !== filesReq) return;  // another folder was opened meanwhile
+  const filter = el("input", {placeholder: "Filter by name", size: 24}), more = el("button", {type: "button"});
+  const action = async fn => { try { await fn(); loadFiles(path); } catch (x) { alert(x.message); } };
+  const row = i => {
     const acts = el("td", {});
     if (!i.is_dir && i.path.startsWith("attachments/")) {
-      acts.append(el("button", {textContent: "Rename", onclick: async () => { const n = await promptDialog("New name", i.name); if (n) try { await post("/api/files/rename", {path: i.path, new_name: n}); loadFiles(d.path); } catch (x) { alert(x.message); } }}),
-        el("button", {textContent: "Move", onclick: async () => { const n = await promptDialog("Destination folder (inside attachments/)", "attachments/"); if (n) try { await post("/api/files/move", {path: i.path, destination: n}); loadFiles(d.path); } catch (x) { alert(x.message); } }}),
-        el("button", {className: "danger", textContent: "Delete", onclick: async () => { if (await confirmDialog(`Delete ${i.name}? This cannot be undone.`)) try { await post("/api/files/delete", {path: i.path, confirm: true}); loadFiles(d.path); } catch (x) { alert(x.message); } }}));
+      acts.append(el("button", {textContent: "Rename", onclick: async () => { const n = await promptDialog("New name", i.name); if (n) action(() => post("/api/files/rename", {path: i.path, new_name: n})); }}),
+        el("button", {textContent: "Move", onclick: async () => { const n = await promptDialog("Destination folder (inside attachments/)", "attachments/"); if (n) action(() => post("/api/files/move", {path: i.path, destination: n})); }}),
+        el("button", {className: "danger", textContent: "Delete", onclick: async () => { if (await confirmDialog(`Delete ${i.name}? This cannot be undone.`)) action(() => post("/api/files/delete", {path: i.path, confirm: true})); }}));
     }
-    const name = i.is_dir ? el("a", {href: "#", textContent: "📁 " + i.name, onclick: e => { e.preventDefault(); loadFiles(i.path); }}) : document.createTextNode(i.name);
-    t.append(el("tr", {}, el("td", {}, name), el("td", {className: "num", textContent: i.is_dir ? "" : fmtSize(i.size)}), acts));
-  });
+    return el("tr", {}, el("td", {}, i.is_dir ? fileLink("📁 " + i.name, () => loadFiles(i.path)) : fileLink(i.name, () => openFile(i))),
+      el("td", {className: "num", textContent: i.is_dir ? "" : fmtSize(i.size)}), acts);
+  };
+  let items = d.items, shown = 0;
+  const page = () => {
+    items.slice(shown, shown + 200).forEach(i => t.append(row(i)));
+    shown = Math.min(shown + 200, items.length);
+    status.textContent = `  ${shown.toLocaleString()} of ${items.length.toLocaleString()} shown`;
+    more.hidden = shown >= items.length; more.textContent = "Show 200 more";
+    if (!more.hidden) t.after(more); else more.remove();
+  };
+  const draw = () => {
+    const q = filter.value.trim().toLowerCase();
+    items = q ? d.items.filter(i => i.name.toLowerCase().includes(q)) : d.items; shown = 0;
+    t.replaceChildren(el("tr", {}, ...["Name", "Size", ""].map(h => el("th", {textContent: h})))); page();
+  };
+  more.className = "morefiles"; more.onclick = page; filter.oninput = draw;
+  document.querySelectorAll(".morefiles").forEach(b => b.remove());
+  crumb.append(" ", filter); draw();
 }
 $("#verify").onclick = async () => { $("#fileout").textContent = "Verifying…"; $("#fileout").textContent = JSON.stringify(await post("/api/files/verify", {}), null, 2); };
 $("#repair").onclick = async () => {

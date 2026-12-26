@@ -27,3 +27,8 @@ label.inline{display:flex;gap:6px;align-items:center}label.inline input{display:
 #netlist{list-style:none;margin:8px 0;padding:0;max-height:40vh;overflow:auto;border:1px solid #d5d9e0}
 #netlist li{padding:6px 10px;cursor:pointer}#netlist li:hover{background:#eef2f8}
 dialog .netpath{width:100%;box-sizing:border-box}
+#crumb{position:sticky;top:0;background:#f6f7f9;padding:6px 0;z-index:1}#crumb button:disabled{opacity:.45;cursor:default}
+.attbox{border:1px solid #d5d9e0;background:#f3f5f8;padding:6px 10px;margin-bottom:8px;max-height:24vh;overflow:auto}
+.toast{position:fixed;bottom:16px;right:16px;background:#1d2d44;color:#fff;padding:10px 14px;border-radius:6px;z-index:9;max-width:80vw}
+dialog.wide{width:min(1000px,94vw);max-width:94vw}.msgview iframe{width:100%;height:60vh;border:1px solid #d5d9e0;background:#fff}
+.attrow{margin:4px 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap}

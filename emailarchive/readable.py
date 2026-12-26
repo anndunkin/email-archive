@@ -67,7 +67,7 @@ def render_page(record: dict, link_prefix=None, links: bool = True) -> str:
     rows += [("Date", record.get("date") or "unknown"), ("Folder", record.get("folder") or "/")]
     head = "".join(f"<div><b>{k}:</b> {e(v)}</div>" for k, v in rows[1:])
     att = ""
-    if record.get("attachments"):
+    if links and record.get("attachments"):  # the app shows its own clickable list above the message
         items = []
         for a in record["attachments"]:
             label = f'{e(a["orig_name"])} ({a["size"]:,} bytes)'

@@ -28,6 +28,10 @@ def open_file(path: str):
         subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])  # nosec B603 B607
 
 
+def open_folder() -> Path:
+    return Path(tempfile.gettempdir()) / "EmailArchive-open"
+
+
 def list_local(path: str, with_pst: bool = False) -> dict:
     """Subfolders (and .pst files) of a local or network folder. An empty path lists the drives."""
     if not path:
@@ -104,6 +108,7 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
             return override
         return ugos.resolve_base_url(ugos.alias_from_link(cfg.data.get("remote_link", "")))
 
+    shutil.rmtree(open_folder(), ignore_errors=True)  # copies made to open attachments last time
     if on_nas:
         _attach(LocalBackend(cfg.store_root), "home")
 
@@ -368,13 +373,20 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
         (they can be saved instead)."""
         path = str(body.get("path", ""))
         if not con.execute("SELECT 1 FROM attachments WHERE rel_path=?", (path,)).fetchone():
-            raise HTTPException(404, "Not found")
+            try:  # a file in the attachments folder that is not in the index (seen in the Files tab)
+                known = get_store().norm(path).startswith("attachments/") and get_store().exists(path) and not get_store().is_dir(path)
+            except StoreError:
+                known = False
+            if not known:
+                raise HTTPException(404, "Not found")
+        if not get_store().exists(path):
+            raise HTTPException(404, "The file is missing from the archive location: " + path)
         name = safe_filename(get_store().norm(path).rsplit("/", 1)[-1])
         ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
         if ext in UNSAFE_TO_OPEN:
             raise HTTPException(400, f"For safety, .{ext} files are not opened from here. Use Save instead.")
         data = get_store().read(path)
-        folder = Path(tempfile.gettempdir()) / "EmailArchive-open" / hashlib.sha256(path.encode()).hexdigest()[:12]
+        folder = open_folder() / hashlib.sha256(path.encode()).hexdigest()[:12]
         folder.mkdir(parents=True, exist_ok=True)
         target = folder / name
         target.write_bytes(data)
@@ -403,6 +415,14 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
     @app.get("/api/files")
     def browse(path: str = ""):
         return files.browse(get_store(), path)
+
+    @app.get("/api/files/message")
+    def file_message(path: str, con=Depends(get_con)):
+        """Which email a saved message page or technical record belongs to, so the Files tab can show it."""
+        row = con.execute("SELECT id FROM messages WHERE readable_path=? OR rel_path=?", (path, path)).fetchone()
+        if not row:
+            raise HTTPException(404, "This file is not in the search index. Repair index on the Files tab adds it.")
+        return {"id": row["id"]}
 
     @app.post("/api/files/rename")
     def rename(body: dict, con=Depends(get_con)):

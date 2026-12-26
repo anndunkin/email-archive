@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.2
+
+### Fixed
+- Files tab: opening a large folder on a NAS took minutes, because each file was looked up separately. The folder is now read in one pass.
+- Files tab: clicking a file did nothing. Attachments now open in their Windows program; saved emails and technical records show the email.
+- Files tab: the way back up scrolled out of view. An Up button and a clickable path now stay on screen and work while a folder loads.
+- Reader: attachment names looked clickable but were plain text, and the Open buttons sat below the message. The attachments are now listed above the message, and clicking a name opens it.
+
+### Added
+- Files tab: filter by name. Long folders show 200 files at a time.
+- Copies made to open attachments are cleared each time the app starts.
+
 ## 0.7.1
 
 ### Fixed

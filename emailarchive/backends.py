@@ -72,11 +72,15 @@ class LocalBackend:
 
     def listdir(self, rel):
         out = []
-        for p in self._p(rel).iterdir():
-            if p.name.endswith(".tmp"):
-                continue
-            st = p.stat()
-            out.append(Entry(p.name, p.is_dir(), 0 if p.is_dir() else st.st_size, st.st_mtime))
+        with os.scandir(self._p(rel)) as it:  # on Windows the listing already carries size and date: no request per file
+            for e in it:
+                if e.name.endswith(".tmp"):
+                    continue
+                try:
+                    is_dir, st = e.is_dir(), e.stat()
+                except OSError:  # removed or unreadable since the listing
+                    continue
+                out.append(Entry(e.name, is_dir, 0 if is_dir else st.st_size, st.st_mtime))
         return out
 
     def delete(self, rel):
