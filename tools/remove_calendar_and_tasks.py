@@ -1,4 +1,4 @@
-"""Remove calendar entries and tasks without attachments that versions before 0.10.0 imported from a .pst.
+"""Remove calendar entries and tasks without attachments that versions before 1.0.0 imported from a .pst.
 
     python tools/remove_calendar_and_tasks.py <file.pst> [--config <settings folder>] [--apply]
 

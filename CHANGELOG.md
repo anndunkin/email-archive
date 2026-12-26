@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.10.0
+## 1.0.0
 
 ### Changed
 - Import also skips tasks that have no attachment. Tasks with an attachment, and task requests received as email, are still imported.
