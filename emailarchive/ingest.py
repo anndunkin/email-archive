@@ -61,7 +61,7 @@ def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, forc
     except Exception:  # a damaged folder tree: carry on without a total
         expected = 0
     mine = {a.lower() for a in my_addresses}
-    total = added = dup = attached = calendar = 0
+    total = added = dup = attached = skipped = 0
     now = dt.datetime.now().isoformat(timespec="seconds")
     cur = con.execute("INSERT INTO sources(path, name, size, sha256, status, imported_at, total, added, duplicates) "
                       "VALUES (?,?,?,?,?,?,0,0,0)",
@@ -72,8 +72,8 @@ def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, forc
         for m in read_pst(str(p)):
             total += 1
             mid = msg_id_for(m)
-            if m.is_plain_calendar_entry:
-                calendar += 1
+            if m.is_left_out:
+                skipped += 1
             elif con.execute("SELECT 1 FROM messages WHERE id=?", (mid,)).fetchone():
                 dup += 1
             else:
@@ -100,7 +100,7 @@ def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, forc
             if total % 5 == 0 or total == expected:
                 con.commit()
             report({"phase": "importing", "processed": total, "expected": expected, "added": added,
-                    "duplicates": dup, "attachments": attached, "calendar_skipped": calendar, "folder": m.folder})
+                    "duplicates": dup, "attachments": attached, "skipped": skipped, "folder": m.folder})
     except Exception:
         con.execute("UPDATE sources SET status='failed', total=?, added=?, duplicates=? WHERE id=?",
                     (total, added, dup, source_id))
@@ -110,7 +110,7 @@ def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, forc
                 (total, added, dup, source_id))
     con.commit()
     return {"source_id": source_id, "sha256": digest, "total": total, "added": added, "duplicates": dup,
-            "attachments": attached, "calendar_skipped": calendar}
+            "attachments": attached, "skipped": skipped}
 
 
 def list_sources(con):

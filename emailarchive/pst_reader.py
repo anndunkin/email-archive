@@ -39,10 +39,10 @@ class RawMessage:
     message_class: str = ""  # Outlook item type, such as IPM.Note or IPM.Appointment
 
     @property
-    def is_plain_calendar_entry(self) -> bool:
-        """A calendar entry with nothing attached. Meeting invitations (IPM.Schedule.*) are emails, not entries."""
-        c = self.message_class.upper()
-        return (c == "IPM.APPOINTMENT" or c.startswith("IPM.APPOINTMENT.")) and not self.attachments
+    def is_left_out(self) -> bool:
+        """A calendar entry or task with nothing attached. Meeting invitations (IPM.Schedule.*) and task requests
+        (IPM.TaskRequest*) are emails, so they are kept."""
+        return is_calendar_or_task(self.message_class) and not self.attachments
 
 
 def _u16(b) -> str:
@@ -82,6 +82,10 @@ def _recipients(m) -> list:
                 kind = kinds.get(int.from_bytes(e.data[:4], "little"), "to")
         out.append((kind, name, addr.strip().lower()))
     return out
+
+
+def is_calendar_or_task(message_class: str) -> bool:
+    return (message_class.upper() + ".").startswith(("IPM.APPOINTMENT.", "IPM.TASK."))
 
 
 def _message_class(m) -> str:

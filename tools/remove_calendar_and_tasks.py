@@ -1,6 +1,6 @@
-"""Remove calendar entries without attachments that versions before 0.9.0 imported from a .pst.
+"""Remove calendar entries and tasks without attachments that versions before 0.10.0 imported from a .pst.
 
-    python tools/remove_calendar_entries.py <file.pst> [--config <settings folder>] [--apply]
+    python tools/remove_calendar_and_tasks.py <file.pst> [--config <settings folder>] [--apply]
 
 Reports only, unless --apply is given. The .pst is read, never changed. Files go first and the index last, so an
 interrupted run can simply be repeated."""
@@ -13,28 +13,28 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from emailarchive import db, extract, ingest  # noqa: E402
-from emailarchive.pst_reader import read_pst  # noqa: E402
+from emailarchive.pst_reader import is_calendar_or_task, read_pst  # noqa: E402
 
 
 def plan(con, pst) -> dict:
     """Ids to remove, and counts. An id is kept if any copy of it in the .pst has something attached."""
     plain, keep = set(), set()
-    calendar_with = set()
+    kept_with = set()
     for m in read_pst(str(pst)):
         mid = ingest.msg_id_for(m)
-        if m.is_plain_calendar_entry:
+        if m.is_left_out:
             plain.add(mid)
         else:
             keep.add(mid)
-            if m.message_class.upper().startswith("IPM.APPOINTMENT"):
-                calendar_with.add(mid)
+            if is_calendar_or_task(m.message_class):
+                kept_with.add(mid)
     digest = ingest.file_sha256(pst)
     rows = {r["id"]: r for r in con.execute(
         "SELECT id, rel_path, readable_path, has_attachments FROM messages WHERE source_id IN "
         "(SELECT id FROM sources WHERE sha256=?)", (digest,))}
     remove = [r for i, r in rows.items() if i in plain - keep and not r["has_attachments"]]
-    return {"remove": remove, "imported_from_file": len(rows), "calendar_kept": len(calendar_with & set(rows)),
-            "kept_but_attachment_not_saved": sum(1 for i in calendar_with if i in rows and not rows[i]["has_attachments"]),
+    return {"remove": remove, "imported_from_file": len(rows), "kept_with_attachment": len(kept_with & set(rows)),
+            "kept_but_attachment_not_saved": sum(1 for i in kept_with if i in rows and not rows[i]["has_attachments"]),
             "ids_not_in_file": len(set(rows) - plain - keep)}
 
 

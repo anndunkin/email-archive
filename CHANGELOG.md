@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.0
+
+### Changed
+- Import also skips tasks that have no attachment. Tasks with an attachment, and task requests received as email, are still imported.
+- `tools/remove_calendar_entries.py` is now `tools/remove_calendar_and_tasks.py` and removes both.
+
 ## 0.9.0
 
 ### Changed

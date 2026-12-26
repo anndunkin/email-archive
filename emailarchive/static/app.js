@@ -194,7 +194,7 @@ function describeJob(j) {
     const label = j.phase === "importing" ? "Step 3 of 3: importing" : "Converting";
     if (j.expected) { pct = 100 * j.processed / j.expected; lines.push(`${label}: ${n(j.processed)} of ${n(j.expected)} messages (${Math.floor(pct)}%)`); }
     else lines.push(`${label}: ${n(j.processed)} messages`);
-    if (j.phase === "importing") lines.push(`New ${n(j.added)}, duplicates ${n(j.duplicates)}, attachments saved ${n(j.attachments)}, calendar entries skipped ${n(j.calendar_skipped)}`);
+    if (j.phase === "importing") lines.push(`New ${n(j.added)}, duplicates ${n(j.duplicates)}, attachments saved ${n(j.attachments)}, calendar entries and tasks skipped ${n(j.skipped)}`);
     if (j.folder) lines.push("Folder: " + j.folder);
     if (j.expected && j.processed > 0 && j.processed < j.expected) lines.push(`Elapsed ${fmtTime(j.elapsed)}, about ${fmtTime(j.elapsed * (j.expected - j.processed) / j.processed)} left`);
   }
