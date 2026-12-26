@@ -2,10 +2,11 @@
 import json
 
 from . import ingest, readable
+from .search import attachments_for
 from .store import Store, StoreError, safe_filename
 
 
-def browse(store: Store, rel: str = "") -> dict:
+def browse(store: Store, rel: str = "", con=None) -> dict:
     rel = store.norm(rel) if rel else ""
     if rel and not store.is_dir(rel):
         raise StoreError("Not a folder")
@@ -13,6 +14,17 @@ def browse(store: Store, rel: str = "") -> dict:
     for e in sorted(store.listdir(rel), key=lambda x: (not x.is_dir, x.name.lower())):
         items.append({"name": e.name, "path": f"{rel}/{e.name}" if rel else e.name, "is_dir": e.is_dir,
                       "size": 0 if e.is_dir else e.size, "modified": e.mtime})
+    if con is not None and rel.split("/")[0] in ("messages", "_data"):
+        # attachment names come from the local index, so the saved emails need not be opened one by one
+        col = "readable_path" if rel.startswith("messages") else "rel_path"
+        ids = {r[0]: r[1] for r in con.execute(
+            f"SELECT {col}, id FROM messages WHERE has_attachments=1 AND {col} >= ? AND {col} < ?",  # nosec B608 - fixed column names
+            (rel + "/", rel + "0"))}  # "0" is the character after "/"
+        wanted = [ids[i["path"]] for i in items if i["path"] in ids]
+        att = attachments_for(con, wanted)
+        for i in items:
+            if i["path"] in ids:
+                i["attachments"] = att.get(ids[i["path"]], [])
     return {"path": rel, "items": items}
 
 

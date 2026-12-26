@@ -11,7 +11,22 @@ def _fts_query(q: str) -> str:
     return " ".join(parts)
 
 
-def search(con, q="", sender="", date_from="", date_to="", has_attachment=False, limit=50, offset=0):
+def _like(text: str) -> str:
+    return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def attachments_for(con, ids) -> dict:
+    """{message id: [attachment, ...]} for a list of messages."""
+    out, ids = {}, list(ids)
+    for n in range(0, len(ids), 500):
+        part = ids[n:n + 500]
+        marks = ",".join("?" * len(part))
+        for r in con.execute(f"SELECT msg_id, orig_name, rel_path, size FROM attachments WHERE msg_id IN ({marks}) ORDER BY id", part):  # nosec B608 - only placeholders
+            out.setdefault(r["msg_id"], []).append({k: r[k] for k in ("orig_name", "rel_path", "size")})
+    return out
+
+
+def search(con, q="", sender="", date_from="", date_to="", has_attachment=False, limit=50, offset=0, attachment_name=""):
     limit = max(1, min(int(limit), 200))
     offset = max(0, int(offset))
     where, args = [], []
@@ -25,18 +40,23 @@ def search(con, q="", sender="", date_from="", date_to="", has_attachment=False,
         sql = base + "substr(m.body,1,160) AS snippet FROM messages m"
     if sender:
         where.append("(m.sender_email LIKE ? ESCAPE '\\' OR m.sender_name LIKE ? ESCAPE '\\')")
-        like = "%" + sender.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        args += [like, like]
+        args += [_like(sender)] * 2
     if date_from:
         where.append("m.date >= ?"); args.append(date_from)
     if date_to:
         where.append("m.date <= ?"); args.append(date_to + "~")
     if has_attachment:
         where.append("m.has_attachments=1")
+    if attachment_name:
+        where.append("m.id IN (SELECT msg_id FROM attachments WHERE orig_name LIKE ? ESCAPE '\\')")
+        args.append(_like(attachment_name))
     if where:
         sql += " WHERE " + " AND ".join(where)
     count_sql = "SELECT COUNT(*) FROM (" + sql + ")"  # nosec B608 - fragments are constants; values are bound
     total = con.execute(count_sql, args).fetchone()[0]
     sql += " ORDER BY m.date DESC LIMIT ? OFFSET ?"
     rows = [dict(r) for r in con.execute(sql, args + [limit, offset])]
+    att = attachments_for(con, [r["id"] for r in rows])
+    for r in rows:
+        r["attachments"] = att.get(r["id"], [])
     return {"total": total, "results": rows}

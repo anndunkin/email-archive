@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0
+
+### Added
+- Search results and the Files tab list the attachments of each email by name. Click a name to open it. No re-import is needed.
+- Search: find emails by part of an attachment name. The Files tab filter also matches attachment names.
+- An email, calendar entry or task with no text now says so in the reader instead of showing a blank page.
+
+### Changed
+- Opening a saved email from the Files tab is faster: file paths are now indexed. The first start after the upgrade can take a little longer while this is set up.
+
 ## 0.7.2
 
 ### Fixed

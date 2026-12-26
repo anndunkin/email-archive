@@ -68,6 +68,9 @@ def connect(path) -> sqlite3.Connection:
     for col in ("readable_path", "body_html"):
         if col not in mcols:
             con.execute(f"ALTER TABLE messages ADD COLUMN {col} TEXT")  # nosec B608 - fixed column names
+    # which email a saved file belongs to is looked up for whole folders at a time (Files tab)
+    con.execute("CREATE INDEX IF NOT EXISTS idx_msg_readable ON messages(readable_path)")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_msg_rel ON messages(rel_path)")
     con.execute("UPDATE sources SET status='complete' WHERE status IS NULL")
     con.execute("UPDATE sources SET name = path WHERE name IS NULL")
     con.execute(f"PRAGMA user_version={SCHEMA_VERSION}")  # nosec B608 - constant

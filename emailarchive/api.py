@@ -339,8 +339,8 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
     # ---- search / read ------------------------------------------------------------------
     @app.get("/api/search")
     def search(q: str = "", sender: str = "", date_from: str = "", date_to: str = "", attachments: bool = False,
-               limit: int = 50, offset: int = 0, con=Depends(get_con)):
-        return search_mod.search(con, q, sender, date_from, date_to, attachments, limit, offset)
+               attachment_name: str = "", limit: int = 50, offset: int = 0, con=Depends(get_con)):
+        return search_mod.search(con, q, sender, date_from, date_to, attachments, limit, offset, attachment_name)
 
     @app.get("/api/messages/{msg_id}")
     def message(msg_id: str, con=Depends(get_con)):
@@ -413,8 +413,8 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
 
     # ---- file management ----------------------------------------------------------------
     @app.get("/api/files")
-    def browse(path: str = ""):
-        return files.browse(get_store(), path)
+    def browse(path: str = "", con=Depends(get_con)):
+        return files.browse(get_store(), path, con)
 
     @app.get("/api/files/message")
     def file_message(path: str, con=Depends(get_con)):

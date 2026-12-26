@@ -47,9 +47,19 @@ def _people(rs, kind):
                      for r in rs if r["kind"] == kind)
 
 
+def _blank_note(record: dict) -> str:
+    kind = {"calendar": "calendar entry", "tasks": "task", "journal": "journal entry", "contacts": "contact"}.get(
+        (record.get("folder") or "").rsplit("/", 1)[-1].lower(), "email")
+    return f'<p style="color:#6b7280">No text was found in this {kind} when it was imported.</p>'
+
+
 def body_html(record: dict) -> str:
-    if record.get("body_html"):
-        return record["body_html"]
+    markup = record.get("body_html") or ""
+    if not (record.get("body") or "").strip() and "<img" not in markup and \
+            not html.unescape(re.sub(r"(?is)<style.*?</style>|<[^>]+>", "", markup)).strip():
+        return _blank_note(record)
+    if markup:
+        return markup
     return f'<pre class="plain">{html.escape(record.get("body") or "")}</pre>'
 
 

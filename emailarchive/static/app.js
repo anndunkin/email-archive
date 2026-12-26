@@ -124,15 +124,24 @@ async function dl(e, url, name) {
   const r = await fetch(url, {headers: h}); if (!r.ok) throw new Error("Could not read the file (" + r.status + ")"); const a = el("a", {href: URL.createObjectURL(await r.blob()), download: name});
   document.body.append(a); a.click(); a.remove();
 }
+// Attachment names under an email in a list; a click opens the attachment, not the email.
+function attNames(list) {
+  const box = el("div", {className: "attnames"});
+  const add = part => part.forEach(a => box.append(el("span", {}, "📎 ", el("a", {href: "#", title: "Open " + a.orig_name, textContent: a.orig_name,
+    onclick: e => { e.preventDefault(); e.stopPropagation(); openAttachment(a.rel_path, a.orig_name); }}))));
+  const all = list || []; add(all.slice(0, 5));
+  if (all.length > 5) { const b = el("a", {href: "#", textContent: `and ${all.length - 5} more`, onclick: e => { e.preventDefault(); e.stopPropagation(); b.remove(); add(all.slice(5)); }}); box.append(b); }
+  return all.length ? box : "";
+}
 async function doSearch() {
-  const p = new URLSearchParams({q: $("#q").value, sender: $("#sender").value, date_from: $("#dfrom").value, date_to: $("#dto").value, attachments: $("#hasatt").checked});
+  const p = new URLSearchParams({q: $("#q").value, sender: $("#sender").value, date_from: $("#dfrom").value, date_to: $("#dto").value, attachments: $("#hasatt").checked, attachment_name: $("#attname").value.trim()});
   const d = await api("/api/search?" + p);
   $("#count").textContent = `${d.total} message(s)`;
   const ul = $("#results"); ul.replaceChildren();
   d.results.forEach(m => ul.append(el("li", {onclick: () => openMsg(m.id)},
     el("div", {textContent: (m.has_attachments ? "📎 " : "") + (m.subject || "(no subject)")}),
     el("div", {className: "meta", textContent: `${m.sender_name || m.sender_email} · ${m.date.slice(0, 10)} · ${m.folder}`}),
-    el("div", {className: "snip", textContent: m.snippet || ""}))));
+    el("div", {className: "snip", textContent: m.snippet || ""}), attNames(m.attachments))));
 }
 $("#sform").onsubmit = e => { e.preventDefault(); doSearch().catch(x => alert(x.message)); };
 async function openAttachment(path, name) {
@@ -234,7 +243,7 @@ async function loadFiles(path) {
   try { d = await api("/api/files?path=" + encodeURIComponent(path)); }
   catch (x) { if (req === filesReq) status.textContent = "  " + x.message; return; }
   if (req !== filesReq) return;  // another folder was opened meanwhile
-  const filter = el("input", {placeholder: "Filter by name", size: 24}), more = el("button", {type: "button"});
+  const filter = el("input", {placeholder: path.startsWith("messages") ? "Filter by name or attachment" : "Filter by name", size: 24}), more = el("button", {type: "button"});
   const action = async fn => { try { await fn(); loadFiles(path); } catch (x) { alert(x.message); } };
   const row = i => {
     const acts = el("td", {});
@@ -243,7 +252,7 @@ async function loadFiles(path) {
         el("button", {textContent: "Move", onclick: async () => { const n = await promptDialog("Destination folder (inside attachments/)", "attachments/"); if (n) action(() => post("/api/files/move", {path: i.path, destination: n})); }}),
         el("button", {className: "danger", textContent: "Delete", onclick: async () => { if (await confirmDialog(`Delete ${i.name}? This cannot be undone.`)) action(() => post("/api/files/delete", {path: i.path, confirm: true})); }}));
     }
-    return el("tr", {}, el("td", {}, i.is_dir ? fileLink("📁 " + i.name, () => loadFiles(i.path)) : fileLink(i.name, () => openFile(i))),
+    return el("tr", {}, el("td", {}, i.is_dir ? fileLink("📁 " + i.name, () => loadFiles(i.path)) : fileLink(i.name, () => openFile(i)), attNames(i.attachments)),
       el("td", {className: "num", textContent: i.is_dir ? "" : fmtSize(i.size)}), acts);
   };
   let items = d.items, shown = 0;
@@ -256,7 +265,7 @@ async function loadFiles(path) {
   };
   const draw = () => {
     const q = filter.value.trim().toLowerCase();
-    items = q ? d.items.filter(i => i.name.toLowerCase().includes(q)) : d.items; shown = 0;
+    items = q ? d.items.filter(i => i.name.toLowerCase().includes(q) || (i.attachments || []).some(a => a.orig_name.toLowerCase().includes(q))) : d.items; shown = 0;
     t.replaceChildren(el("tr", {}, ...["Name", "Size", ""].map(h => el("th", {textContent: h})))); page();
   };
   more.className = "morefiles"; more.onclick = page; filter.oninput = draw;
