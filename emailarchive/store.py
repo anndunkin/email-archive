@@ -70,6 +70,16 @@ class Store:
     def read(self, rel): return self._do(self.backend.read, self.norm(rel))
     def write(self, rel, data): return self._do(self.backend.write, self.norm(rel), data)
     def delete(self, rel): return self._do(self.backend.delete, self.norm(rel))
+    def delete_if_there(self, rel):
+        """Delete a file; one that is already gone is fine."""
+        try:
+            self.delete(rel)
+        except FileNotFoundError:
+            return
+        except StoreError:
+            if self.exists(rel):
+                raise
+
     def move(self, src, dst): return self._do(self.backend.move, self.norm(src), self.norm(dst))
     def sha256(self, rel): return self._do(self.backend.sha256, self.norm(rel))
     def listdir(self, rel=""): return self._do(self.backend.listdir, self.norm(rel) if rel else "")

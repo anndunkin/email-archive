@@ -6,7 +6,7 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, addressbook, db, files, ingest, readable, search as search_mod, style, ugos, webdav
+from . import __version__, addressbook, cleanup, contacts, db, files, ingest, readable, search as search_mod, style, ugos, webdav
 from .backends import BackendError, LocalBackend, ReauthRequired
 from .config import Config
 from .store import Store, StoreError, safe_filename
@@ -150,7 +150,7 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
     def info(con=Depends(get_con)):
         c = lambda t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]  # nosec B608 - fixed table names
         return {"version": __version__, "messages": c("messages"), "attachments": c("attachments"),
-                "addresses": c("addresses"), "postal": c("postal"), "store_root": str(cfg.store_root),
+                "addresses": c("addresses"), "contacts": c("contacts"), "skip_folders": cfg.data["skip_folders"], "postal": c("postal"), "store_root": str(cfg.store_root),
                 "index_path": str(cfg.index_path), "index_notice": _notice(), "my_addresses": cfg.my_addresses, "auth_required": bool(token),
                 "location": {"connected": state["store"] is not None, "mode": state["mode"], "setup_needed": setup_needed(),
                              "where": state["backend"].describe() if state["backend"] else ""},
@@ -177,6 +177,8 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
             kw["store_root"] = str(body["store_root"]).strip()
         if "my_addresses" in body and isinstance(body["my_addresses"], list):
             kw["my_addresses"] = [str(a) for a in body["my_addresses"]]
+        if "skip_folders" in body and isinstance(body["skip_folders"], list):
+            kw["skip_folders"] = [str(a) for a in body["skip_folders"]]
         for k in ("remote_link", "remote_username", "remote_path", "webdav_url", "webdav_username", "webdav_path"):
             if k in body:
                 kw[k] = str(body[k])
@@ -264,7 +266,7 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
             jobs[job_id].update(status="hashing", phase="hashing")
             res = ingest.ingest_pst(con, store, pst_path, cfg.my_addresses,
                                     progress=lambda i: jobs[job_id].update(i, status="hashing" if i["phase"] == "hashing" else "running"),
-                                    force=force, display_name=display_name,
+                                    force=force, display_name=display_name, skip_folders=cfg.data["skip_folders"],
                                     should_stop=lambda: jobs[job_id].get("stop", False))
             jobs[job_id].update(status="stopped" if res["stopped"] else "done", result=res)
         except ingest.AlreadyIngested as dup:
@@ -281,6 +283,8 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
 
     def start(pst_path, cleanup=None, force=False, display_name=None):
         store = get_store()
+        if any(j.get("phase") == "removing" for j in jobs.values() if j["status"] == "running"):
+            raise HTTPException(409, "Emails are being removed. Try again when that is finished.")
         job_id = secrets.token_hex(6)
         jobs[job_id] = {"status": "queued", "phase": "queued", "processed": 0, "started": time.time(),
                         "file": display_name or Path(pst_path).name}
@@ -304,6 +308,43 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
             while chunk := await file.read(1 << 20):
                 out.write(chunk)
         return start(dest, cleanup=tmp, force=force, display_name=Path(file.filename).name)
+
+    @app.get("/api/cleanup/folders")
+    def cleanup_count(con=Depends(get_con)):
+        """What is in the archive from the folders that Settings leaves out."""
+        found = cleanup.in_folders(con, cfg.data["skip_folders"])
+        return {"folders": found["folders"], "total": len(found["ids"])}
+
+    @app.post("/api/cleanup/folders")
+    def cleanup_run(body: dict):
+        if body.get("confirm") is not True:
+            raise HTTPException(400, "Removing emails must be confirmed")
+        if _busy():
+            raise HTTPException(409, "An import is running. Try again when it is finished.")
+        store, names = get_store(), list(cfg.data["skip_folders"])
+        job_id = secrets.token_hex(6)
+        jobs[job_id] = {"status": "running", "phase": "removing", "started": time.time(), "done": 0, "total": 0, "step": "files"}
+
+        def run():
+            con = db.connect(cfg.index_path)
+            note = lambda step, done, total: jobs[job_id].update(step=step, done=done, total=total)
+            try:
+                removed = cleanup.remove_messages(con, store, cleanup.in_folders(con, names)["ids"], note)
+                if removed:
+                    note("addresses", 0, 0)
+                    cleanup.rebuild_addresses(con, note)
+                jobs[job_id].update(status="done", removed=removed)
+            except Exception as exc:
+                traceback.print_exc()
+                jobs[job_id].update(status="error", error=str(exc))
+            finally:
+                con.close()
+        threading.Thread(target=run, daemon=True).start()
+        return {"job": job_id}
+
+    @app.get("/api/sources/{source_id}/damaged")
+    def damaged(source_id: int, con=Depends(get_con)):
+        return {"items": ingest.damaged_items(con, source_id)}
 
     @app.get("/api/sources")
     def sources(con=Depends(get_con)):
@@ -363,7 +404,11 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
         rec = [dict(r) for r in con.execute("SELECT kind, name, email FROM recipients WHERE msg_id=?", (msg_id,))]
         att = [dict(r) for r in con.execute("SELECT orig_name, rel_path, size, sha256 FROM attachments WHERE msg_id=?", (msg_id,))]
         return {k: row[k] for k in ("id", "message_id", "subject", "sender_name", "sender_email", "date", "folder", "body", "readable_path")} | \
-               {"recipients": rec, "attachments": att}
+               {"recipients": rec, "attachments": att, "attached_only": bool(row["attached_only"]),
+                "attached_emails": [dict(r) for r in con.execute(
+                    "SELECT m.id, a.name, m.subject, m.date FROM attached_emails a JOIN messages m ON m.id=a.child_id WHERE a.parent_id=? ORDER BY a.pos", (msg_id,))],
+                "attached_to": [dict(r) for r in con.execute(
+                    "SELECT m.id, m.subject, m.date FROM attached_emails a JOIN messages m ON m.id=a.parent_id WHERE a.child_id=? ORDER BY m.date", (msg_id,))]}
 
     @app.get("/view/{msg_id}")
     def view(msg_id: str, t: str = "", con=Depends(get_con)):
@@ -431,6 +476,9 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
     @app.get("/api/files/message")
     def file_message(path: str, con=Depends(get_con)):
         """Which email a saved message page or technical record belongs to, so the Files tab can show it."""
+        c = con.execute("SELECT id FROM contacts WHERE rel_path=? OR vcf_path=?", (path, path)).fetchone()
+        if c:
+            return {"contact": c["id"]}
         row = con.execute("SELECT id FROM messages WHERE readable_path=? OR rel_path=?", (path, path)).fetchone()
         if not row:
             raise HTTPException(404, "This file is not in the search index. Repair index on the Files tab adds it.")
@@ -462,7 +510,35 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
     def repair(body: dict, con=Depends(get_con)):
         if body.get("confirm") is not True:
             raise HTTPException(400, "Repair rebuilds the index and must be confirmed")
+        if _busy():
+            raise HTTPException(409, "An import is running. Try again when it is finished.")
         return files.repair(con, get_store(), cfg.my_addresses)
+
+    # ---- address book -------------------------------------------------------------------
+    @app.get("/api/contacts")
+    def contact_list(q: str = "", kind: str = "", limit: int = 100, offset: int = 0, con=Depends(get_con)):
+        return contacts.search(con, q, kind, limit, offset)
+
+    @app.get("/api/addresses")
+    def address_list(q: str = "", limit: int = 100, offset: int = 0, con=Depends(get_con)):
+        return addressbook.search(con, q, limit, offset)
+
+    @app.get("/api/contacts/{cid}")
+    def contact(cid: str, con=Depends(get_con)):
+        c = contacts.get(con, cid)
+        if not c:
+            raise HTTPException(404, "Not found")
+        return c
+
+    @app.post("/api/contacts/delete")
+    def contact_delete(body: dict, con=Depends(get_con)):
+        if body.get("confirm") is not True:
+            raise HTTPException(400, "Deletion must be confirmed")
+        if _busy():
+            raise HTTPException(409, "An import is running. Try again when it is finished.")
+        if not contacts.delete(con, get_store(), str(body.get("id", ""))):
+            raise HTTPException(404, "Not found")
+        return {"ok": True}
 
     # ---- exports ------------------------------------------------------------------------
     @app.get("/api/export/addresses.{fmt}")
@@ -473,6 +549,15 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
             raise HTTPException(404, "Unknown format")
         return Response(fn[0](con), media_type=fn[1] + "; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="addresses.{fmt}"'})
+
+    @app.get("/api/export/contacts.{fmt}")
+    def export_contacts(fmt: str, con=Depends(get_con)):
+        fn = {"csv": (contacts.to_csv, "text/csv"), "vcf": (contacts.to_vcard, "text/vcard"),
+              "json": (contacts.to_json, "application/json")}.get(fmt)
+        if not fn:
+            raise HTTPException(404, "Unknown format")
+        return Response(fn[0](contacts.everyone(con)), media_type=fn[1] + "; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="contacts.{fmt}"'})
 
     @app.get("/api/export/style-corpus.txt")
     def export_style(con=Depends(get_con)):

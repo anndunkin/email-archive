@@ -37,18 +37,9 @@ def test_progress_reports_phases_and_total(cfg):
     seen = []
     _load(cfg, progress=seen.append)
     phases = [i["phase"] for i in seen]
-    assert phases[0] == "hashing" and "counting" in phases and phases[-1] == "importing"
-    assert seen[-1]["processed"] == seen[-1]["expected"] == 1
+    assert phases[0] == "hashing" and "counting" in phases and phases[-2:] == ["importing", "finishing"]
+    assert seen[-2]["processed"] == seen[-2]["expected"] == 1
     assert any(i["phase"] == "hashing" and i["bytes_done"] == i["bytes_total"] for i in seen)
-
-
-def test_embedded_message_not_saved_as_unusable_file(cfg):
-    con, store, res = _load(cfg, "pstsdk-submessage.pst")
-    row = con.execute("SELECT rel_path, readable_path FROM messages").fetchone()
-    rec = json.loads(store.read(row["rel_path"]))
-    assert rec["embedded_messages"] and not rec["attachments"]
-    assert "Attached emails" in store.read(row["readable_path"]).decode("utf-8")
-    assert not list((store.root / "attachments").glob("*")) if (store.root / "attachments").exists() else True
 
 
 def test_extension_sniffing():

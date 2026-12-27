@@ -26,7 +26,7 @@ def test_duplicates_skipped_on_reimport_and_across_files(loaded, cfg):
     again = ingest.ingest_pst(con, store, FX / "pstsdk-sample1.pst", cfg.my_addresses, force=True)
     assert again["added"] == 0 and again["duplicates"] == 1
     other = ingest.ingest_pst(con, store, FX / "pstsdk-submessage.pst", cfg.my_addresses)
-    assert con.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 1 + other["added"]
+    assert con.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 1 + other["added"] + other["attached_emails"]
 
 
 def test_multiple_message_types(cfg):

@@ -21,6 +21,7 @@ class Config:
             "store_root": str(self.config_dir / "store"),
             "index_path": str(self.config_dir / "index.db"),
             "my_addresses": [],
+            "skip_folders": ["RSS Feeds", "MSNBC News"],  # Outlook folders that are never imported
             "remote_link": "",       # UGREENlink ID or address, e.g. https://ug.link/yourid
             "remote_username": "",
             "remote_path": "",
@@ -59,6 +60,8 @@ class Config:
                 v = str(v).strip()
             elif k in ("webdav_verify_tls", "allow_local_store"):
                 v = bool(v)
+            elif k == "skip_folders":
+                v = list(dict.fromkeys(a.strip() for a in v if a.strip()))
             elif k == "my_addresses":
                 v = sorted({a.strip().lower() for a in v if a.strip()})
             else:

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.0
+
+### Added
+- Address book with full contact details from Outlook: every phone number, email, address, company, birthday, note, category and photo, and contact groups with their members. The same person found in several files becomes one contact that keeps every different value. Contacts are saved in the archive as vCards and can be searched, read, deleted and exported (CSV, vCard, JSON).
+- Emails attached to other emails are saved in full, with their own attachments, and can be searched. Links lead from each email to the ones attached to it and back.
+- Outlook folders to leave out of every import (Settings). RSS Feeds and MSNBC News are on the list from the start. A button removes what is already in the archive from these folders.
+- Damaged items: the readable parts are saved, and each file's list of damaged items is shown on the Import tab.
+
+### Changed
+- Contacts are no longer listed among the emails. RSS items are never imported.
+- Files imported by an earlier version are marked "import again": importing them once more adds contact details and attached emails without duplicating anything.
+- The app uses a build of libpff with small additions, see `packaging/libpff/build.py`.
+
 ## 1.1.1
 
 ### Fixed

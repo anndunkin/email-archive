@@ -2,11 +2,12 @@
 
 Searchable archive for old email held in `.pst` files. Python (FastAPI + SQLite FTS5) with a browser UI. Runs as a Windows desktop app or as a Docker service on a NAS. No PHP.
 
-**Current release: v1.1.1**
+**Current release: v1.2.0**
 
 ## How it stores data
 - Search index (`index.db`) and settings live locally (`%APPDATA%\EmailArchive`) for speed.
-- Each message is saved twice: a readable HTML page showing the email as written (`messages/<year>/<month>/<date time> - <subject> - <id>.html`, opens in any browser; scripts and remote images are removed) and a technical record used for rebuilding the index (`_data/<year>/<id>.json`). Attachments live in `attachments/<original name>` and are linked from the page; a missing extension is added from the file content. Attached emails cannot be extracted and are listed instead.
+- Each message is saved twice: a readable HTML page showing the email as written (`messages/<year>/<month>/<date time> - <subject> - <id>.html`, opens in any browser; scripts and remote images are removed) and a technical record used for rebuilding the index (`_data/<year>/<id>.json`). Attachments live in `attachments/<original name>` and are linked from the page; a missing extension is added from the file content. An email attached to another email is saved the same way, with links between the two.
+- Each contact is saved as a vCard (`contacts/<name> - <id>.vcf`, opens in Outlook and most address books) and as a complete record (`_data/contacts/<id>.json`).
 - Upgrading from 0.6.x or earlier: the search index is replaced (the old one is kept as `index.db.before-0.7`). Import your PST files again to get the original formatting, then use Files > Remove old-format message files.
 - Reading: the Search tab shows the message in a sandboxed frame. Attachments have Open (uses the Windows default program; programs, scripts, HTML and macro documents are refused) and Save as.
 - Network folders: every path box has a Network... button, an in-app folder browser that accepts `\\nas\share` paths.
@@ -15,26 +16,35 @@ Searchable archive for old email held in `.pst` files. Python (FastAPI + SQLite 
 
 ## Features
 - Import by path (best for large files on a NAS) or upload. Messages already archived are skipped, even across different PST files.
+- Emails attached to other emails are saved in full, at any depth, and can be searched. One that is also filed on its own is stored once.
+- News feeds are never imported. Settings holds a list of Outlook folders to leave out (RSS Feeds and MSNBC News to start with) and a button that removes what is already in the archive from them, after confirmation.
+- Damaged items keep whatever can be read, and are listed for each file on the Import tab.
+- Files imported before 1.2.0 show "import again". Importing them once more adds contact details and attached emails; emails are not duplicated.
 - Calendar entries and tasks are skipped, unless something is attached to them. Meeting invitations and task requests received as email are kept. To remove those imported before 1.0.0, see `tools/remove_calendar_and_tasks.py`.
 - Attachments are saved with their original names in one folder; name clashes with different content become `name (2).ext`.
 - Ingested-file list and pre-check: every PST is recorded by content hash (SHA-256), so a renamed or copied file is recognized. Check a file or whole folder before giving it to the archive; ingesting a known file is skipped unless you choose to import it again.
 - RTF bodies (including RTF with embedded HTML) are converted to text; the original RTF is kept in the message record.
 - Search by text, sender, date range, attachments, or part of an attachment name. Results list each email's attachments by name; click a name to open it.
 - Files tab: browse the store, see the attachment names under each saved email, filter by file or attachment name, click a file to open it, rename, move, delete (confirmation required), verify checksums, repair the index.
-- Address book tab: every email address from headers and bodies, plus US mailing addresses found in bodies, deduplicated. Export CSV/JSON using the field names of the [Address Book app](https://github.com/anndunkin/address-book) (no mapping needed) or vCard 3.0.
+- Address book tab, contacts: full details of every Outlook contact and contact group. The same person found in several files becomes one contact that keeps every different value. People are matched by email address (unless their first names differ), or by full name plus a shared phone, address or company. Search by any detail, find someone's emails, delete (confirmation required), export to CSV/JSON in the Address Book app's fields or vCard; details without a field go into the notes.
+- Address book tab, addresses seen in email: every email address from headers and bodies, plus US mailing addresses found in bodies, deduplicated. Export CSV/JSON using the field names of the [Address Book app](https://github.com/anndunkin/address-book) (no mapping needed) or vCard 3.0.
 - Writing reference: download the text of messages sent from your addresses (set them in Settings), quoted replies removed.
 
 ## Run
 ```
 pip install -r requirements.txt
+python packaging/libpff/build.py wheels      # needs a C compiler
+pip install --force-reinstall --no-index --find-links wheels libpff-python
 python -m emailarchive            # http://127.0.0.1:8765
 ```
+The two library steps add attached emails and complete contact details. Without them the app still runs, but attached emails are only listed by name and custom contact fields (including email addresses) are missing.
+
 NAS / Docker: `EMAILARCHIVE_TOKEN=<long random value> docker compose up -d` (edit the volume paths in `docker-compose.yml`). The server refuses to listen on a network address without a token. Put it behind HTTPS (reverse proxy) if reachable beyond your LAN.
 
 ## Security
 Binds to localhost by default; bearer-token auth for network use; mutating requests need a custom header (CSRF); strict CSP, no inline script; all store paths validated against traversal; parameterized SQL and sanitized FTS queries; CSV formula-injection neutralized; destructive actions need confirmation. CI runs tests, `bandit` and `pip-audit`.
 
-## Home and away NAS access (v1.1.1)
+## Home and away NAS access (v1.2.0)
 Settings hold two locations. Home is a folder, drive or SMB path. Away is your UGREENlink address
 (for example `https://ug.link/yourid`), the NAS username, and the folder on the NAS. At startup the app
 connects to the home location by itself, and asks how to connect only if it cannot be reached. Until a home location is
@@ -59,7 +69,7 @@ use a browser tab instead (this is also the automatic fallback if the window can
 Download `EmailArchiveSetup-<version>.exe` from the Releases page and run it (no administrator rights needed).
 Uninstalling keeps your index and settings.
 
-## Known limits (v1.1.1)
+## Known limits (v1.2.0)
 - Mailing-address detection is US-format only. Addresses in bodies are exported as separate entries, not attached to a person.
 - Password-protected PSTs, multi-location storage, EML/MBOX export and moving the whole archive root are not included yet.
 - RTF formatting is converted to text, not rendered.
@@ -73,4 +83,4 @@ python -m pytest -q
 Test PSTs are public fixtures (see `tests/fixtures/NOTICE.md`).
 
 ## License
-MIT
+MIT. PST files are read with [libpff](https://github.com/libyal/libpff) by Joachim Metz (LGPL-3.0-or-later). The Windows installer contains a modified build; the changes are in `packaging/libpff/build.py`, which rebuilds it from the original source.

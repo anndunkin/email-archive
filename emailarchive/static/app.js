@@ -104,7 +104,7 @@ function promptDialog(msg, value) {
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
   document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("active", x === b));
   document.querySelectorAll("main > section").forEach(s => s.hidden = s.id !== "tab-" + b.dataset.tab);
-  if (b.dataset.tab === "import") loadSources(); if (b.dataset.tab === "files") loadFiles(""); if (b.dataset.tab === "addresses") loadInfo(); if (b.dataset.tab === "settings") loadInfo();
+  if (b.dataset.tab === "import") loadSources(); if (b.dataset.tab === "files") loadFiles(""); if (b.dataset.tab === "addresses") { loadInfo(); loadBook(); } if (b.dataset.tab === "settings") loadInfo();
 });
 async function loadInfo() {
   const i = await api("/api/info");
@@ -112,9 +112,11 @@ async function loadInfo() {
   $("#loc").textContent = i.location.connected ? ({home: "Home: ", away: "Away: ", webdav: "VPN: "}[i.location.mode] || "") + i.location.where : "No file location";
   $("#davurl").value = i.webdav.url; $("#davuser").value = i.webdav.username; $("#davpath").value = i.webdav.path; $("#davtls").checked = !i.webdav.verify_tls;
   $("#remlink").value = i.remote.link; $("#remuser").value = i.remote.username; $("#rempath").value = i.remote.path;
-  $("#addrinfo").textContent = `${i.addresses} email addresses and ${i.postal} mailing addresses collected (no duplicates).`;
+  $("#addrinfo").textContent = `${i.contacts.toLocaleString()} contacts from Outlook. ${i.addresses.toLocaleString()} email addresses and ${i.postal.toLocaleString()} mailing addresses seen in emails.`;
+  $("#ncontacts").textContent = i.contacts.toLocaleString(); $("#naddresses").textContent = i.addresses.toLocaleString(); $("#skipfolders").value = i.skip_folders.join("\n");
   $("#storeroot").value = i.store_root; $("#indexpath").textContent = i.index_path; $("#myaddr").value = i.my_addresses.join("\n");
   for (const [id, f] of [["csv", "csv"], ["vcf", "vcf"], ["json", "json"]]) $("#dl-" + id).onclick = e => dl(e, `/api/export/addresses.${f}`, `addresses.${f}`);
+  for (const f of ["csv", "vcf", "json"]) $("#dl-c" + f).onclick = e => dl(e, `/api/export/contacts.${f}`, `contacts.${f}`);
   $("#dl-style").onclick = e => dl(e, "/api/export/style-corpus.txt", "my-emails.txt");
   return i;
 }
@@ -139,7 +141,7 @@ async function doSearch() {
   $("#count").textContent = `${d.total} message(s)`;
   const ul = $("#results"); ul.replaceChildren();
   d.results.forEach(m => ul.append(el("li", {onclick: () => openMsg(m.id)},
-    el("div", {textContent: (m.has_attachments ? "📎 " : "") + (m.subject || "(no subject)")}),
+    el("div", {textContent: (m.has_attachments ? "📎 " : "") + (m.subject || "(no subject)")}, ...(m.attached_only ? [" ", el("span", {className: "tag", textContent: "attached to another email"})] : [])),
     el("div", {className: "meta", textContent: `${m.sender_name || m.sender_email} · ${m.date.slice(0, 10)} · ${m.folder}`}),
     el("div", {className: "snip", textContent: m.snippet || ""}), attNames(m.attachments))));
 }
@@ -159,6 +161,13 @@ async function openMsg(id, target) {
       el("button", {type: "button", textContent: "Save as…", onclick: e => dl(e, "/api/attachments/download?path=" + encodeURIComponent(a.rel_path), a.rel_path.split("/").pop()).catch(x => alert(x.message))}))));
     r.append(box);
   }
+  const linked = (title, list) => {
+    if (!list.length) return;
+    const box = el("div", {className: "attbox"}, el("strong", {textContent: title}));
+    list.forEach(x => box.append(el("div", {className: "attrow"}, "✉ ", fileLink(`${x.subject || x.name || "(no subject)"}${x.date ? " (" + x.date.slice(0, 10) + ")" : ""}`, () => openMsg(x.id, r).catch(e => alert(e.message))))));
+    r.append(box);
+  };
+  linked(`Attached emails (${m.attached_emails.length}) - click to read`, m.attached_emails); linked("This email is attached to", m.attached_to);
   r.append(el("iframe", {src: `/view/${id}` + (token ? "?t=" + encodeURIComponent(token) : ""), sandbox: "", title: m.subject || "Message"}));
 }
 async function openFile(i) {
@@ -168,17 +177,28 @@ async function openFile(i) {
     const body = el("div", {className: "msgview"}), d = el("dialog", {className: "wide"}, body,
       el("div", {className: "row"}, el("button", {textContent: "Close", onclick: () => d.close()})));
     document.body.append(d); d.addEventListener("close", () => d.remove()); d.showModal();
-    await openMsg(m.id, body);
+    if (m.contact) await showContact(m.contact, body, () => { d.close(); loadFiles(i.path.split("/").slice(0, -1).join("/")); }, () => d.close());
+    else await openMsg(m.id, body);
   } catch (x) { alert(x.message); }
 }
 async function loadSources() {
   const d = await api("/api/sources"), t = $("#sourcetable");
-  t.replaceChildren(el("tr", {}, ...["File", "Size", "Imported", "Messages", "New", "Duplicates", "Status"].map(h => el("th", {textContent: h}))));
-  if (!d.sources.length) t.append(el("tr", {}, el("td", {textContent: "Nothing ingested yet.", colSpan: 7})));
+  t.replaceChildren(el("tr", {}, ...["File", "Size", "Imported", "Items", "New emails", "Duplicates", "Contacts", "Status"].map(h => el("th", {textContent: h}))));
+  if (!d.sources.length) t.append(el("tr", {}, el("td", {textContent: "Nothing ingested yet.", colSpan: 8})));
+  $("#againnote").hidden = !d.sources.some(x => x.import_again);
   d.sources.forEach(x => t.append(el("tr", {}, el("td", {textContent: x.name, title: x.path + (x.sha256 ? "\nSHA-256 " + x.sha256 : "")}),
     el("td", {className: "num", textContent: x.size ? fmtSize(x.size) : "?"}), el("td", {textContent: (x.imported_at || "").replace("T", " ")}),
     el("td", {className: "num", textContent: x.total}), el("td", {className: "num", textContent: x.added}),
-    el("td", {className: "num", textContent: x.duplicates}), el("td", {textContent: x.status}))));
+    el("td", {className: "num", textContent: x.duplicates}), el("td", {className: "num", textContent: x.contacts ?? ""}),
+    el("td", {}, x.status + (x.import_again ? ", import again" : ""), ...(x.damaged ? [el("br"), fileLink(`${x.damaged} damaged item(s)`, () => showDamaged(x))] : [])))));
+}
+async function showDamaged(x) {
+  const d = await api(`/api/sources/${x.id}/damaged`), list = el("ul", {});
+  d.items.forEach(i => list.append(el("li", {}, `${i.subject || "(no subject)"} · ${(i.date || "").slice(0, 10)} · ${i.folder}`, el("div", {className: "note", textContent: i.problems.join("; ")}))));
+  const dlg = el("dialog", {className: "wide"}, el("h3", {textContent: `Damaged items in ${x.name}`}),
+    el("p", {textContent: "Parts of these items could not be read from the Outlook file. Everything readable was saved."}), list,
+    el("div", {className: "row"}, el("button", {textContent: "Close", onclick: () => dlg.close()})));
+  document.body.append(dlg); dlg.addEventListener("close", () => dlg.remove()); dlg.showModal();
 }
 const fmtTime = sec => { sec = Math.max(0, Math.round(sec)); return Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0"); };
 const fmtLeft = sec => sec < 90 ? "a minute" : sec < 5400 ? Math.round(sec / 60) + " minutes" : (sec / 3600).toFixed(1) + " hours";
@@ -190,21 +210,33 @@ function describeJob(j) {
   else if (j.phase === "hashing") {
     pct = j.bytes_total ? 100 * j.bytes_done / j.bytes_total : null;
     lines.push(`Step 1 of 3: checking the file (${fmtSize(j.bytes_done || 0)} of ${fmtSize(j.bytes_total || 0)})`);
-  } else if (j.phase === "counting") lines.push("Step 2 of 3: counting messages...");
+  } else if (j.phase === "removing") {
+    pct = j.total ? 100 * j.done / j.total : null;
+    lines.push(({files: "Removing files", index: "Updating the search index", addresses: "Updating the address list"}[j.step] || "Working") + (j.total ? `: ${n(j.done)} of ${n(j.total)}` : "..."));
+  } else if (j.phase === "finishing" && j.status === "running") lines.push("Finishing...");
+  else if (j.phase === "counting") lines.push("Step 2 of 3: counting messages...");
   else if (j.phase === "importing" || j.phase === "converting") {
     const label = j.phase === "importing" ? "Step 3 of 3: importing" : "Converting";
     if (j.expected) { pct = 100 * j.processed / j.expected; lines.push(`${label}: ${n(j.processed)} of ${n(j.expected)} messages (${Math.floor(pct)}%)`); }
     else lines.push(`${label}: ${n(j.processed)} messages`);
-    if (j.phase === "importing") lines.push(`New ${n(j.added)}, duplicates ${n(j.duplicates)}, attachments saved ${n(j.attachments)}, calendar entries and tasks skipped ${n(j.skipped)}`);
+    if (j.phase === "importing") lines.push(`New ${n(j.added)}, duplicates ${n(j.duplicates)}, attachments saved ${n(j.attachments)}, emails attached to emails ${n(j.attached_emails)}`,
+      `Contacts: new ${n(j.contacts_new)}, added to an existing contact ${n(j.contacts_merged)}, already there ${n(j.contacts_same)}, empty ${n(j.contacts_blank)}`,
+      `Skipped: calendar entries and tasks ${n(j.skipped)}, news feeds and left-out folders ${n(j.feeds)}` + (j.damaged ? `. Damaged items: ${n(j.damaged)}` : ""));
     if (j.folder) lines.push("Folder: " + j.folder);
     if (j.stop && j.status !== "stopped") lines.push("Stopping after the emails being saved now...");
     else if (j.seconds_left != null) lines.push(`Elapsed ${fmtTime(j.elapsed)}, about ${fmtLeft(j.seconds_left)} left`);
     else if (j.phase === "importing" && j.processed < j.expected) lines.push(j.duplicates && !j.added ? "Going past emails that are already in the archive..." : "Working out the time left...");
   }
-  if (j.status === "done" && j.result) { pct = 100; lines.push("Finished. " + JSON.stringify(j.result)); }
+  if (j.status === "done" && j.result) { pct = 100; lines.push(...describeResult(j.result)); }
   if (j.status === "stopped") lines.push(`Stopped. ${n(j.result.added)} new emails were saved. Import the same file again to continue.`);
   if (j.status === "error") lines.push("Error: " + j.error);
   return {text: lines.filter(Boolean).join("\n"), pct};
+}
+function describeResult(r) {
+  const n = v => Number(v || 0).toLocaleString();
+  return [`Finished. ${n(r.total)} items read.`, `Emails: ${n(r.added)} new, ${n(r.duplicates)} already in the archive, ${n(r.attached_emails)} found attached to other emails.`,
+    `Attachments saved: ${n(r.attachments)}.`, `Contacts: ${n(r.contacts_new)} new, ${n(r.contacts_merged)} added to an existing contact, ${n(r.contacts_same)} already there, ${n(r.contacts_blank)} empty.`,
+    `Skipped: ${n(r.skipped)} calendar entries and tasks, ${n(r.feeds)} from news feeds and left-out folders.`, r.damaged ? `Damaged: ${n(r.damaged)}. See the list below for details.` : ""];
 }
 async function runJob(r, onDone) {
   const st = $("#jobstatus"), bar = $("#jobbar");
@@ -233,7 +265,7 @@ $("#checkform").onsubmit = async e => {
       const t = $("#checktable");
       t.replaceChildren(el("tr", {}, ...["File", "Size", "Already ingested?"].map(h => el("th", {textContent: h}))));
       (j.files || []).forEach(f => t.append(el("tr", {}, el("td", {textContent: f.name}), el("td", {className: "num", textContent: f.size ? fmtSize(f.size) : ""}),
-        el("td", {textContent: f.error ? "Error: " + f.error : f.already_ingested ? `YES (as ${f.ingested_as}, ${String(f.ingested_at).slice(0, 10)})` : "No, new"}))));
+        el("td", {textContent: f.error ? "Error: " + f.error : f.already_ingested ? `YES (as ${f.ingested_as}, ${String(f.ingested_at).slice(0, 10)})` : f.import_again ? "Yes, but import again to add contacts and attached emails" : "No, new"}))));
     });
   } catch (x) { alert(x.message); }
 };
@@ -283,7 +315,7 @@ $("#repair").onclick = async () => {
   if (await confirmDialog("Rebuild the search index from the files in the archive? Files are not changed.")) $("#fileout").textContent = JSON.stringify(await post("/api/files/repair", {confirm: true}), null, 2);
 };
 $("#savesettings").onclick = async () => {
-  try { const saved = await post("/api/settings", {store_root: $("#storeroot").value, webdav_url: $("#davurl").value, webdav_username: $("#davuser").value, webdav_path: $("#davpath").value, webdav_verify_tls: !$("#davtls").checked, remote_link: $("#remlink").value, remote_username: $("#remuser").value, remote_path: $("#rempath").value, my_addresses: $("#myaddr").value.split("\n")}); $("#settingsmsg").textContent = saved.warning ? "Saved, but: " + saved.warning : "Saved."; loadInfo(); }
+  try { const saved = await post("/api/settings", {store_root: $("#storeroot").value, webdav_url: $("#davurl").value, webdav_username: $("#davuser").value, webdav_path: $("#davpath").value, webdav_verify_tls: !$("#davtls").checked, remote_link: $("#remlink").value, remote_username: $("#remuser").value, remote_path: $("#rempath").value, my_addresses: $("#myaddr").value.split("\n"), skip_folders: $("#skipfolders").value.split("\n")}); $("#settingsmsg").textContent = saved.warning ? "Saved, but: " + saved.warning : "Saved."; loadInfo(); }
   catch (x) { $("#settingsmsg").textContent = x.message; }
 };
 $("#changeloc").onclick = () => chooseLocation("");
@@ -366,3 +398,76 @@ loadInfo().then(i => {
   if (i.index_notice) { $("#noticetext").textContent = i.index_notice + " To get the original formatting, import your PST files again (Import tab), then use Remove old-format message files on the Files tab."; $("#notice").hidden = false; }
 });
 $("#noticeok").onclick = async () => { await post("/api/notice/dismiss", {}); $("#notice").hidden = true; };
+
+// ---- address book ----
+const FIELD_NAMES = {name_prefix: "Title", first_name: "First name", middle_name: "Middle name", last_name: "Last name", name_suffix: "Suffix", full_name: "Full name",
+  nickname: "Nickname", company: "Company", department: "Department", job_title: "Job title", email: "Email", phone: "Phone", address: "Address", website: "Website", im: "Instant messaging",
+  birthday: "Birthday", anniversary: "Anniversary", spouse: "Spouse", children: "Children", hobbies: "Hobbies", assistant: "Assistant", manager: "Manager", office: "Office",
+  profession: "Profession", location: "Location", language: "Language", referred_by: "Referred by", government_id: "Government ID", employee_id: "Employee ID", customer_id: "Customer ID",
+  computer: "Computer", custom: "User field", category: "Category", member: "Member", file_as: "Filed as", notes: "Notes"};
+const FIELD_ORDER = ["email", "phone", "address", "company", "job_title", "department", "website", "im", "member"];
+let book = "contacts", bookShown = 0, bookReq = 0;
+async function loadBook(more) {
+  const req = ++bookReq; if (!more) bookShown = 0;
+  const d = await api(`/api/${book}?` + new URLSearchParams({q: $("#abq").value.trim(), limit: 100, offset: bookShown}));
+  if (req !== bookReq) return;
+  const ul = $("#abresults"); if (!more) { ul.replaceChildren(); ul.scrollTop = 0; $("#abdetail").textContent = book === "contacts" ? "Select a contact." : "Select an address."; }
+  d.results.forEach(c => {
+    const meta = book === "contacts" ? [c.kind === "group" ? `Group, ${c.members} member(s)` : "", c.company !== c.name ? c.company : "", ...c.emails, ...c.phones] : [c.name ? c.email : "", `in ${c.count.toLocaleString()} email(s)`];
+    const b = el("button", {type: "button"}, el("div", {textContent: c.name || c.email}), el("div", {className: "meta", textContent: meta.filter(Boolean).join(" · ")}));
+    b.onclick = () => {
+      ul.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
+      if (book === "contacts") showContact(c.id, $("#abdetail"), () => { loadInfo(); loadBook(); }).catch(x => alert(x.message));
+      else $("#abdetail").replaceChildren(el("div", {className: "card"}, el("h2", {textContent: c.name || c.email}), el("p", {textContent: c.email}), findButton(c.email)));
+    };
+    ul.append(el("li", {}, b));
+  });
+  bookShown += d.results.length; $("#abmore").hidden = bookShown >= d.total;
+  $("#abcount").textContent = d.total ? `${bookShown.toLocaleString()} of ${d.total.toLocaleString()} shown` : $("#abq").value.trim() ? "Nothing found." : book === "contacts" ? "No contacts yet. They are added when you import an Outlook file." : "No addresses yet.";
+}
+const findButton = (address, before) => el("button", {type: "button", textContent: "Find emails from " + address, onclick: () => {
+  if (before) before(); ["#q", "#dfrom", "#dto", "#attname"].forEach(s => $(s).value = ""); $("#hasatt").checked = false; $("#sender").value = address;
+  document.querySelector('#tabs button[data-tab="search"]').click(); doSearch().catch(x => alert(x.message));
+}});
+async function showContact(id, target, afterDelete, leave) {
+  const c = await api("/api/contacts/" + id), dl2 = el("dl"), of = f => c.fields.filter(x => x.field === f);
+  const rank = f => f.field === "notes" ? 99 : f.field === "file_as" ? 98 : (FIELD_ORDER.indexOf(f.field) + 1 || 50);
+
+  c.fields.filter(f => !(f.field === "full_name" && f.value === c.name)).map((f, n) => [f, n]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1])
+    .forEach(([f]) => dl2.append(el("dt", {textContent: (FIELD_NAMES[f.field] || f.field) + (f.label ? ` (${f.label})` : "")}), el("dd", {textContent: f.value})));
+  const card = el("div", {className: "card"}, el("h2", {textContent: c.name}), ...(c.kind === "group" ? [el("span", {className: "tag", textContent: "Contact group"})] : []), dl2);
+  if (c.attachments.length) c.attachments.forEach(a => card.append(el("div", {className: "attrow"}, "📎 ", fileLink(`${a.orig_name} (${fmtSize(a.size)})`, () => openAttachment(a.rel_path, a.orig_name)))));
+  of("email").slice(0, 5).forEach(e => card.append(findButton(e.value, leave)));
+  card.append(el("p", {className: "note", textContent: "From " + [...new Set(c.sources.map(s => s.file))].join(", ")}),
+    el("button", {type: "button", className: "danger", textContent: "Delete contact", onclick: async () => {
+      if (!await confirmDialog(`Delete ${c.name} from the address book? It comes back if you import its Outlook file again.`)) return;
+      try { await post("/api/contacts/delete", {id, confirm: true}); afterDelete(); } catch (x) { alert(x.message); }
+    }}));
+  target.replaceChildren(card);
+}
+$("#abform").onsubmit = e => { e.preventDefault(); loadBook().catch(x => alert(x.message)); };
+$("#abmore").onclick = () => loadBook(true).catch(x => alert(x.message));
+document.querySelectorAll("#abmode button").forEach(b => b.onclick = () => {
+  book = b.dataset.kind; document.querySelectorAll("#abmode button").forEach(x => x.classList.toggle("on", x === b));
+  $("#abq").placeholder = book === "contacts" ? "Name, company, email, phone, city, notes" : "Name or email address"; loadBook().catch(x => alert(x.message));
+});
+
+$("#removeskipped").onclick = async () => {
+  const st = $("#removestatus"), b = $("#removeskipped");
+  try {
+    await post("/api/settings", {skip_folders: $("#skipfolders").value.split("\n")});
+    st.textContent = "Counting…";
+    const c = await api("/api/cleanup/folders");
+    if (!c.total) { st.textContent = "Nothing from these folders is in the archive."; return; }
+    st.textContent = "";
+    const names = Object.entries(c.folders).slice(0, 8).map(([f, n]) => `${f.split("/").pop()}: ${n.toLocaleString()}`).join(", ");
+    if (!await confirmDialog(`Delete ${c.total.toLocaleString()} items from the archive (${names}${Object.keys(c.folders).length > 8 ? ", and others" : ""})? Their files are deleted from the archive location. This cannot be undone.`)) return;
+    b.disabled = true;
+    const r = await post("/api/cleanup/folders", {confirm: true});
+    const t = setInterval(async () => {
+      let j; try { j = await api("/api/jobs/" + r.job); } catch (x) { return; }
+      st.textContent = j.status === "done" ? `Removed ${j.removed.toLocaleString()} items.` : j.status === "error" ? "Error: " + j.error : describeJob(j).text;
+      if (j.status !== "running") { clearInterval(t); b.disabled = false; loadInfo(); }
+    }, 1000);
+  } catch (x) { st.textContent = x.message; b.disabled = false; }
+};

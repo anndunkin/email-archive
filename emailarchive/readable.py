@@ -87,9 +87,15 @@ def render_page(record: dict, link_prefix=None, links: bool = True) -> str:
                 items.append(f"<span>{label}</span>")
         att = f'<div class="att"><b>Attachments:</b> {" ".join(items)}</div>'
     emb = ""
+    link = lambda x: f'<a href="{e(link_prefix + quote(x["path"]))}">{e(x["name"])}</a>' if link_prefix is not None and x.get("path") else e(x["name"])
+    if links and record.get("attached_emails"):  # the app shows its own links
+        emb += '<div class="att"><b>Attached emails:</b> ' + " ".join(link(x) for x in record["attached_emails"]) + "</div>"
+    if links and record.get("attached_to"):
+        emb += '<div class="att"><b>Attached to:</b> ' + " ".join(link(x) for x in record["attached_to"]) + "</div>"
     if record.get("embedded_messages"):
-        emb = ("<div><b>Attached emails:</b> " + e(", ".join(record["embedded_messages"])) +
-               " (not extractable; they remain in the original .pst)</div>")
+        emb += ("<div><b>Attached emails that could not be read:</b> " + e(", ".join(record["embedded_messages"])) + "</div>")
+    if record.get("problems"):
+        emb += "<div><b>Damaged:</b> some parts of this item could not be read from the Outlook file.</div>"
     return (f'<!DOCTYPE html><html><head><meta charset="utf-8">'
             f'<meta http-equiv="Content-Security-Policy" content="{VIEW_CSP.replace("frame-ancestors 'self'", "").rstrip("; ")}">'
             f'<title>{e(record.get("subject") or "(no subject)")}</title><style>{PAGE_CSS}</style></head><body>'

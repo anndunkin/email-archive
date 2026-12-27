@@ -3,12 +3,14 @@ from pathlib import Path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY, path TEXT, imported_at TEXT,
-  total INTEGER, added INTEGER, duplicates INTEGER, name TEXT, size INTEGER, sha256 TEXT, status TEXT);
+  total INTEGER, added INTEGER, duplicates INTEGER, name TEXT, size INTEGER, sha256 TEXT, status TEXT,
+  reader INTEGER, contacts INTEGER, damaged INTEGER, damaged_list TEXT);
 CREATE TABLE IF NOT EXISTS messages(
   id TEXT PRIMARY KEY,            -- content hash, also the stored file name
   message_id TEXT, subject TEXT, sender_name TEXT, sender_email TEXT,
   date TEXT, folder TEXT, body TEXT, has_attachments INTEGER DEFAULT 0,
-  is_mine INTEGER DEFAULT 0, source_id INTEGER, rel_path TEXT, readable_path TEXT, body_html TEXT);
+  is_mine INTEGER DEFAULT 0, source_id INTEGER, rel_path TEXT, readable_path TEXT, body_html TEXT,
+  attached_only INTEGER DEFAULT 0);  -- 1 = known only as an attachment of another email
 CREATE INDEX IF NOT EXISTS idx_msg_date ON messages(date);
 CREATE TABLE IF NOT EXISTS recipients(msg_id TEXT, kind TEXT, name TEXT, email TEXT);
 CREATE INDEX IF NOT EXISTS idx_rec_msg ON recipients(msg_id);
@@ -17,6 +19,11 @@ CREATE TABLE IF NOT EXISTS attachments(id INTEGER PRIMARY KEY, msg_id TEXT, orig
 CREATE INDEX IF NOT EXISTS idx_att_msg ON attachments(msg_id);
 CREATE TABLE IF NOT EXISTS addresses(email TEXT PRIMARY KEY, name TEXT, first_seen TEXT, count INTEGER DEFAULT 1);
 CREATE TABLE IF NOT EXISTS postal(id INTEGER PRIMARY KEY, address TEXT UNIQUE, msg_id TEXT);
+CREATE TABLE IF NOT EXISTS attached_emails(parent_id TEXT, child_id TEXT, name TEXT, pos INTEGER);
+CREATE INDEX IF NOT EXISTS idx_emb_parent ON attached_emails(parent_id);
+CREATE INDEX IF NOT EXISTS idx_emb_child ON attached_emails(child_id);
+CREATE TABLE IF NOT EXISTS contacts(id TEXT PRIMARY KEY, kind TEXT, name TEXT, sort_name TEXT, company TEXT,
+  search TEXT, record TEXT, rel_path TEXT, vcf_path TEXT);
 CREATE VIRTUAL TABLE IF NOT EXISTS msg_fts USING fts5(msg_id UNINDEXED, subject, sender, body);
 """
 
@@ -61,13 +68,15 @@ def connect(path) -> sqlite3.Connection:
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
     cols = {r[1] for r in con.execute("PRAGMA table_info(sources)")}
-    for col, typ in (("name", "TEXT"), ("size", "INTEGER"), ("sha256", "TEXT"), ("status", "TEXT")):
+    for col, typ in (("name", "TEXT"), ("size", "INTEGER"), ("sha256", "TEXT"), ("status", "TEXT"),
+                     ("reader", "INTEGER"), ("contacts", "INTEGER"), ("damaged", "INTEGER"), ("damaged_list", "TEXT")):
         if col not in cols:
             con.execute(f"ALTER TABLE sources ADD COLUMN {col} {typ}")  # nosec B608 - fixed column names
     mcols = {r[1] for r in con.execute("PRAGMA table_info(messages)")}
-    for col in ("readable_path", "body_html"):
+    for col, typ in (("readable_path", "TEXT"), ("body_html", "TEXT"), ("attached_only", "INTEGER DEFAULT 0")):
         if col not in mcols:
-            con.execute(f"ALTER TABLE messages ADD COLUMN {col} TEXT")  # nosec B608 - fixed column names
+            con.execute(f"ALTER TABLE messages ADD COLUMN {col} {typ}")  # nosec B608 - fixed column names
+    con.execute("CREATE INDEX IF NOT EXISTS idx_att_path ON attachments(rel_path)")
     # which email a saved file belongs to is looked up for whole folders at a time (Files tab)
     con.execute("CREATE INDEX IF NOT EXISTS idx_msg_readable ON messages(readable_path)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_msg_rel ON messages(rel_path)")

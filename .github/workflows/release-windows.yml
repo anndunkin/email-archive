@@ -12,6 +12,10 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.13"}
       - run: pip install -r requirements.txt pyinstaller pytest httpx wsgidav cheroot websocket-client
+      - name: Build the PST library with attached-email and contact support
+        run: |
+          python packaging/libpff/build.py wheels
+          pip install --force-reinstall --no-index --find-links wheels libpff-python
       - run: python -m pytest -q
       - run: python -m PyInstaller packaging/emailarchive.spec --noconfirm
       - run: choco install innosetup -y
@@ -72,6 +76,21 @@ jobs:
           if (-not (Test-Path "$dir\EmailArchive.exe")) { throw "exe not installed" }
           Test-Window "setup"       # no location chosen yet: must ask
           Start-App
+          Write-Host "== installed app reads contacts and attached emails"
+          $p = Start-Process "$dir\EmailArchive.exe" -ArgumentList "--no-browser" -PassThru
+          $h = @{"X-Requested-With"="emailarchive"}; $up = $false
+          for ($i = 0; $i -lt 60 -and -not $up; $i++) { Start-Sleep 1; try { Invoke-RestMethod http://127.0.0.1:8765/api/info -Headers $h | Out-Null; $up = $true } catch {} }
+          Invoke-RestMethod -Method Post http://127.0.0.1:8765/api/location/home -ContentType "application/json" -Body '{"allow_local":true}' -Headers $h | Out-Null
+          foreach ($f in "dist-list.pst", "pstsdk-submessage.pst") {
+            $body = @{path=(Resolve-Path "tests\fixtures\$f").Path} | ConvertTo-Json
+            $job = (Invoke-RestMethod -Method Post http://127.0.0.1:8765/api/ingest/path -ContentType "application/json" -Body $body -Headers $h).job
+            for ($i = 0; $i -lt 60; $i++) { Start-Sleep 1; $j = Invoke-RestMethod "http://127.0.0.1:8765/api/jobs/$job" -Headers $h; if ($j.status -in "done","error") { break } }
+            Write-Host ($j | ConvertTo-Json -Compress -Depth 5)
+            if ($j.status -ne "done") { throw "import failed" }
+            if ($f -eq "dist-list.pst" -and $j.result.contacts_new -ne 2) { throw "contacts were not read" }
+            if ($f -ne "dist-list.pst" -and $j.result.attached_emails -ne 1) { throw "the attached email was not read" }
+          }
+          Stop-Process $p -Force; Start-Sleep 2
           Test-Window "connected"   # location chosen: must connect by itself
           Set-Content "$data\keepme.txt" "user data"
           Write-Host "== upgrade / repair over the existing install"

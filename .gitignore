@@ -7,3 +7,4 @@ dist-installer/
 *.egg-info/
 .pytest_cache/
 config/
+wheels/

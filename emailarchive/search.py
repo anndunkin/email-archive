@@ -30,7 +30,7 @@ def search(con, q="", sender="", date_from="", date_to="", has_attachment=False,
     limit = max(1, min(int(limit), 200))
     offset = max(0, int(offset))
     where, args = [], []
-    base = "SELECT m.id, m.subject, m.sender_name, m.sender_email, m.date, m.folder, m.has_attachments, "
+    base = "SELECT m.id, m.subject, m.sender_name, m.sender_email, m.date, m.folder, m.has_attachments, m.attached_only, "
     fq = _fts_query(q)
     if fq:
         sql = base + "snippet(msg_fts, 3, '[', ']', '…', 12) AS snippet FROM msg_fts JOIN messages m ON m.id = msg_fts.msg_id"

@@ -1,7 +1,7 @@
 """File management for the store: browse, rename, move, delete, verify, repair."""
 import json
 
-from . import ingest, readable
+from . import contacts, ingest, readable
 from .search import attachments_for
 from .store import Store, StoreError, safe_filename
 
@@ -42,6 +42,7 @@ def rename(con, store: Store, rel: str, new_name: str) -> str:
     if store.exists(dst):
         raise StoreError("A file with that name already exists")
     store.move(rel, dst)
+    contacts.attachment_changed(con, store, rel, dst)
     con.execute("UPDATE attachments SET rel_path=? WHERE rel_path=?", (dst, rel))
     con.commit()
     return dst
@@ -60,6 +61,7 @@ def move(con, store: Store, rel: str, dest_folder: str) -> str:
     if store.exists(dst):
         raise StoreError("A file with that name already exists in the destination")
     store.move(rel, dst)
+    contacts.attachment_changed(con, store, rel, dst)
     con.execute("UPDATE attachments SET rel_path=? WHERE rel_path=?", (dst, rel))
     con.commit()
     return dst
@@ -74,7 +76,9 @@ def delete(con, store: Store, rel: str, confirm: bool = False) -> dict:
     if not store.exists(rel) or store.is_dir(rel):
         raise StoreError("File not found")
     store.delete(rel)
-    n = con.execute("DELETE FROM attachments WHERE rel_path=?", (rel,)).rowcount
+    n = con.execute("SELECT COUNT(*) FROM attachments WHERE rel_path=?", (rel,)).fetchone()[0]
+    contacts.attachment_changed(con, store, rel)
+    con.execute("DELETE FROM attachments WHERE rel_path=?", (rel,))
     con.commit()
     return {"deleted": rel, "index_rows_removed": n}
 
@@ -101,7 +105,14 @@ def verify(con, store: Store) -> dict:
             problems.append({"type": "bad_path", "path": r["rel_path"]})
         except Exception:
             problems.append({"type": "corrupt_message", "path": r["rel_path"]})
-    for a in con.execute("SELECT rel_path, sha256, size FROM attachments"):
+    for c in con.execute("SELECT rel_path, vcf_path FROM contacts"):
+        checked += 1
+        try:
+            if json.loads(store.read(c["rel_path"]).decode("utf-8"))["id"] not in c["rel_path"] or not store.exists(c["vcf_path"]):
+                problems.append({"type": "missing_contact_card", "path": c["vcf_path"]})
+        except Exception:
+            problems.append({"type": "missing_or_corrupt_contact", "path": c["rel_path"]})
+    for a in con.execute("SELECT DISTINCT rel_path, sha256, size FROM attachments"):
         checked += 1
         try:
             if not store.exists(a["rel_path"]):
@@ -112,7 +123,8 @@ def verify(con, store: Store) -> dict:
             problems.append({"type": "bad_path", "path": a["rel_path"]})
     known = {r[0] for r in con.execute("SELECT rel_path FROM messages")} | \
             {r[0] for r in con.execute("SELECT readable_path FROM messages")} | \
-            {r[0] for r in con.execute("SELECT rel_path FROM attachments")}
+            {r[0] for r in con.execute("SELECT rel_path FROM attachments")} | \
+            {p for r in con.execute("SELECT rel_path, vcf_path FROM contacts") for p in r}
     orphans = [p for p in store.walk_files("") if p not in known]
     return {"checked": checked, "problems": problems, "unindexed_files": orphans, "ok": not problems}
 
@@ -121,10 +133,10 @@ def repair(con, store: Store, my_addresses=()) -> dict:
     """Rebuild the index from the message records on the store (the files are the source of truth).
     Reads _data/ and, for archives made before 0.6, the old messages/**/*.json records."""
     mine = {a.lower() for a in my_addresses}
-    for t in ("messages", "recipients", "attachments", "addresses", "postal", "msg_fts"):
+    for t in ("messages", "recipients", "attachments", "addresses", "postal", "msg_fts", "attached_emails", "contacts"):
         con.execute(f"DELETE FROM {t}")  # nosec B608 - fixed table names
     rebuilt, bad, missing = 0, [], []
-    recs = [p for d in ("messages", "_data") for p in sorted(store.walk_files(d)) if p.endswith(".json")]  # newest layout last, so it wins
+    recs = [p for d in ("messages", "_data") for p in sorted(store.walk_files(d)) if p.endswith(".json") and not p.startswith("_data/contacts/")]  # newest layout last, so it wins
     for rel in recs:
         try:
             r = json.loads(store.read(rel).decode("utf-8"))
@@ -139,8 +151,15 @@ def repair(con, store: Store, my_addresses=()) -> dict:
             rebuilt += 1
         except Exception as exc:
             bad.append({"path": rel, "error": str(exc)})
+    people = 0
+    for rel in store.walk_files("_data/contacts") if store.is_dir("_data/contacts") else []:
+        try:
+            contacts.index_contact(con, json.loads(store.read(rel).decode("utf-8")))
+            people += 1
+        except Exception as exc:
+            bad.append({"path": rel, "error": str(exc)})
     con.commit()
-    return {"messages_rebuilt": rebuilt, "unreadable": bad, "missing_attachments": sorted(set(missing))}
+    return {"messages_rebuilt": rebuilt, "contacts_rebuilt": people, "unreadable": bad, "missing_attachments": sorted(set(missing))}
 
 
 def remove_old_format(con, store: Store) -> dict:

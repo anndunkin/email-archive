@@ -11,6 +11,7 @@ import pypff
 
 from .filetypes import with_extension
 from .htmltext import html_to_text
+from .outlook_contacts import is_contact, read_contact
 from .rtf import is_rtf, rtf_to_text
 
 
@@ -19,7 +20,8 @@ class RawAttachment:
     name: str
     data: bytes
     content_id: str = ""  # for inline images referenced as cid: in the HTML body
-    embedded: bool = False  # an attached message; libpff cannot hand it over as a file
+    embedded: bool = False  # an attached email or other Outlook item, not a file
+    message: Optional["RawMessage"] = None  # that item, when it could be read
 
 
 @dataclass
@@ -37,6 +39,13 @@ class RawMessage:
     body_rtf: str = ""  # original RTF, kept only when the text came from it
     attachments: List[RawAttachment] = field(default_factory=list)
     message_class: str = ""  # Outlook item type, such as IPM.Note or IPM.Appointment
+    contact: Optional[dict] = None  # details of a contact or contact group (see outlook_contacts)
+    problems: List[str] = field(default_factory=list)  # parts of a damaged item that could not be read
+    place: str = ""  # position in the file, set only when nothing else tells this item apart
+
+    @property
+    def is_rss(self) -> bool:
+        return (self.message_class.upper() + ".").startswith("IPM.POST.RSS.")
 
     @property
     def is_left_out(self) -> bool:
@@ -96,6 +105,23 @@ def _message_class(m) -> str:
     return ""
 
 
+def _own_message_id(m) -> str:
+    for i in range(m.number_of_record_sets):
+        for e in m.get_record_set(i).entries:
+            if e.entry_type == 0x1035 and e.data:
+                return (_u16(e.data) if b"\x00" in e.data else _text(e.data)).strip()
+    return ""
+
+
+def _sender_address(m) -> str:
+    found = {}
+    for i in range(m.number_of_record_sets):
+        for e in m.get_record_set(i).entries:
+            if e.entry_type in (0x5D01, 0x5D02, 0x0C1F, 0x0065) and e.data:
+                found.setdefault(e.entry_type, _u16(e.data) if b"\x00" in e.data else _text(e.data))
+    return next((found[k].strip() for k in (0x5D01, 0x5D02, 0x0C1F, 0x0065) if "@" in found.get(k, "")), "")
+
+
 def _is_recurrence_change(entries: dict) -> bool:
     """Outlook keeps each changed date of a recurring meeting as an embedded item. It is not an attachment:
     newer files mark it hidden or as an exception, older ones just leave it without any name."""
@@ -109,39 +135,68 @@ def _is_recurrence_change(entries: dict) -> bool:
     return not any(n.strip() and n.strip().lower() != "untitled" for n in names)
 
 
-def _attachments(m, calendar: bool = False) -> list:
+MAX_DEPTH = 20  # emails attached to emails attached to emails...
+
+
+def _attachments(m, calendar: bool = False, folder: str = "", depth: int = 0, problems: list = None) -> list:
     out = []
+    problems = problems if problems is not None else []
     for i in range(m.number_of_attachments):
-        a = m.get_attachment(i)
-        if calendar and a.number_of_record_sets and _is_recurrence_change(
-                {e.entry_type: e.data for e in a.get_record_set(0).entries}):
+        try:
+            a = m.get_attachment(i)
+            entries = {}
+            if a.number_of_record_sets:
+                for e in a.get_record_set(0).entries:
+                    if e.entry_type in (0x3705, 0x3707, 0x3704, 0x3001, 0x3712, 0x7FFE, 0x7FFD):
+                        entries.setdefault(e.entry_type, e.data)
+        except Exception as exc:
+            problems.append(f"attachment {i + 1}: {exc}")
             continue
-        name = a.long_filename or ""
-        if not name and a.number_of_record_sets:
-            for e in a.get_record_set(0).entries:
-                if e.entry_type in (0x3707, 0x3704):
-                    name = _u16(e.data)
-                    break
-        method, cid = 0, ""
-        if a.number_of_record_sets:
-            for e in a.get_record_set(0).entries:
-                if e.entry_type == 0x3705 and e.data:
-                    method = int.from_bytes(e.data[:4], "little")
-                elif e.entry_type == 0x3712 and e.data:
-                    cid = _u16(e.data) if len(e.data) % 2 == 0 and b"\x00" in e.data else _text(e.data)
+        if calendar and _is_recurrence_change(entries):
+            continue
+        method = int.from_bytes((entries.get(0x3705) or b"")[:4], "little")
+        try:
+            name = a.long_filename or ""
+        except Exception:
+            name = ""
+        name = name or _u16(entries.get(0x3707)) or _u16(entries.get(0x3704))
+        cid = entries.get(0x3712) or b""
+        cid = _u16(cid) if len(cid) % 2 == 0 and b"\x00" in cid else _text(cid)
+        if method == 5:  # another Outlook item: an email, contact, appointment...
+            inner = None
+            try:
+                item = a.get_item() if hasattr(a, "get_item") and depth < MAX_DEPTH else None
+                if item is not None:
+                    inner = _convert(item, folder, depth + 1)
+            except Exception as exc:
+                problems.append(f"attached email {i + 1}: {exc}")
+            title = _u16(entries.get(0x3001)) if b"\x00" in (entries.get(0x3001) or b"") else _text(entries.get(0x3001))
+            out.append(RawAttachment(name or (inner and inner.subject) or title or f"attachment_{i + 1}", b"", embedded=True, message=inner))
+            continue
         name = name or f"attachment_{i + 1}"
-        if method == 5:  # embedded message
-            out.append(RawAttachment(name, b"", embedded=True))
+        try:
+            size = a.size or 0
+            data = (a.read_buffer(size) if size else b"") or b""
+        except Exception as exc:
+            problems.append(f"attachment {name}: {exc}")
             continue
-        size = a.size or 0
-        data = a.read_buffer(size) if size else b""
-        out.append(RawAttachment(with_extension(name, data or b""), data or b"", content_id=cid.strip()))
+        out.append(RawAttachment(with_extension(name, data), data, content_id=cid.strip()))
     return out
 
 
-def _convert(m, folder: str) -> RawMessage:
+def _convert(m, folder: str, depth: int = 0) -> RawMessage:
+    """Read one item. A damaged part is noted in problems, and the rest of the item is still kept."""
+    problems = []
+
+    def get(what, fn, default=None):
+        try:
+            return fn()
+        except Exception as exc:
+            problems.append(f"{what}: {exc}")
+            return default
+
     headers = {}
-    raw_h = m.transport_headers
+    raw_h = get("headers", lambda: m.transport_headers)
     if raw_h:
         try:
             headers = BytesHeaderParser(policy=default_policy).parsebytes(
@@ -156,32 +211,40 @@ def _convert(m, folder: str) -> RawMessage:
             return ""
 
     s_name, s_email = email.utils.parseaddr(hdr("From"))
-    s_name = s_name or (m.sender_name or "")
-    dt = m.delivery_time or m.client_submit_time
+    s_name = s_name or (get("sender", lambda: m.sender_name) or "")
+    dt = get("date", lambda: m.delivery_time) or get("date", lambda: m.client_submit_time)
     date = dt.isoformat() if dt else ""
-    body, fmt, rtf_src = _text(m.plain_text_body), "plain", ""
+    body, fmt, rtf_src = _text(get("text", lambda: m.plain_text_body)), "plain", ""
+    raw_html = get("formatted text", lambda: m.html_body)
     if not body.strip():
-        body, fmt = html_to_text(_text(m.html_body)), "html"
+        body, fmt = html_to_text(_text(raw_html)), "html"
     if not body.strip():
-        raw_rtf = m.rtf_body
+        raw_rtf = get("rich text", lambda: m.rtf_body)
         if is_rtf(raw_rtf):
             try:
                 body, fmt = rtf_to_text(raw_rtf), "rtf"
                 rtf_src = raw_rtf.decode("latin-1")  # lossless round trip of the original bytes
             except ValueError:
                 body, fmt, rtf_src = "", "plain", ""
-    html_src = _text(m.html_body)
-    recs = _recipients(m)
-    cls = _message_class(m)
+    recs = get("recipients", lambda: _recipients(m), [])
+    cls = get("item type", lambda: _message_class(m), "")
+    subject = get("subject", lambda: m.subject) or ""
+    if not s_email and (depth or problems):  # an attached email has no internet headers; its sender is a property
+        s_email = get("sender", lambda: _sender_address(m), "")
+    message_id = hdr("Message-ID").strip()
+    if not message_id and depth:
+        message_id = get("message id", lambda: _own_message_id(m), "")
     if not recs and headers:
         for kind in ("to", "cc"):
             for n, a in email.utils.getaddresses([hdr(kind)]):
                 recs.append((kind, n, a.lower()))
-    return RawMessage(folder=folder, subject=m.subject or "", sender_name=s_name,
+    contact = get("contact details", lambda: read_contact(m, cls, body)) if is_contact(cls) else None
+    atts = get("attachments", lambda: _attachments(m, cls.upper().startswith("IPM.APPOINTMENT"), folder, depth, problems), [])
+    return RawMessage(folder=folder, subject=subject, sender_name=s_name,
                       sender_email=s_email.lower(), date=date,
-                      message_id=hdr("Message-ID").strip(), recipients=recs,
-                      body=body, body_format=fmt, body_html=html_src, body_rtf=rtf_src, message_class=cls,
-                      attachments=_attachments(m, cls.upper().startswith("IPM.APPOINTMENT")))
+                      message_id=message_id, recipients=recs,
+                      body=body, body_format=fmt, body_html=_text(raw_html), body_rtf=rtf_src, message_class=cls,
+                      attachments=atts, contact=contact, problems=problems)
 
 
 def count_messages(path: str) -> int:
@@ -196,19 +259,38 @@ def count_messages(path: str) -> int:
         f.close()
 
 
-def read_pst(path: str) -> Iterator[RawMessage]:
+def folder_is_left_out(folder: str, names) -> bool:
+    """True when any part of the folder path is one of the names, such as RSS Feeds and everything inside it."""
+    wanted = {n.strip().lower() for n in names if n.strip()}
+    return any(part.strip().lower() in wanted for part in folder.split("/"))
+
+
+def read_pst(path: str, skip_folders=()) -> Iterator[RawMessage]:
+    """Every item of the file. Items in skip_folders are counted but not opened: only folder and type are set."""
     f = pypff.file()
     f.open(str(path))
     try:
         def walk(fo, prefix):
             name = prefix + "/" + (fo.name or "") if prefix or fo.name else ""
+            left_out = folder_is_left_out(name, skip_folders)
             for i in range(fo.number_of_sub_messages):
+                if left_out:
+                    yield RawMessage(name, "", "", "", "", "", message_class="LEFT.OUT")
+                    continue
                 try:
-                    yield _convert(fo.get_sub_message(i), name)
+                    item = _convert(fo.get_sub_message(i), name)
+                    if item.problems and not (item.message_id or item.date or item.subject or item.body):
+                        item.place = f"{name}#{i}"
+                    yield item
                 except Exception as exc:  # keep going on a damaged message
-                    yield RawMessage(name, f"[unreadable message: {exc}]", "", "", "", "")
+                    yield RawMessage(name, f"[unreadable message: {exc}]", "", "", "", "", problems=[str(exc)], place=f"{name}#{i}")
             for j in range(fo.number_of_sub_folders):
-                yield from walk(fo.get_sub_folder(j), name)
+                try:
+                    sub = fo.get_sub_folder(j)
+                except Exception as exc:
+                    yield RawMessage(name, f"[unreadable folder: {exc}]", "", "", "", "", problems=[f"folder: {exc}"], place=f"{name}/#{j}")
+                    continue
+                yield from walk(sub, name)
         yield from walk(f.get_root_folder(), "")
     finally:
         f.close()

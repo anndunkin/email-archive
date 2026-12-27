@@ -28,6 +28,7 @@
  <form id="checkform"><input id="checkpath" placeholder="File or folder path" size="60"><button type="button" class="native" data-pick="file" data-target="checkpath" hidden>File…</button><button type="button" class="native" data-pick="folder" data-target="checkpath" hidden>Folder…</button><button type="button" class="netpick" data-mode="pst" data-target="checkpath">Network…</button><button>Check</button></form>
  <table id="checktable"></table>
  <h2>Files already ingested</h2>
+ <p id="againnote" class="notebox" hidden>Files marked "import again" were imported before this app saved full contact details and attached emails. Import the same file again to add them. Emails already in the archive are not duplicated.</p>
  <table id="sourcetable"></table>
 </section>
 <section id="tab-files" hidden>
@@ -36,10 +37,14 @@
  <table id="filetable"></table><pre id="fileout"></pre>
 </section>
 <section id="tab-addresses" hidden>
- <h2>Address book export</h2><p id="addrinfo"></p>
- <p>Exports use the Address Book app's field names, so no column mapping is needed.</p>
- <a class="btn" id="dl-csv" href="#">CSV</a> <a class="btn" id="dl-vcf" href="#">vCard</a>
- <a class="btn" id="dl-json" href="#">JSON</a>
+ <div class="actions" id="abmode" role="group" aria-label="What to show"><button type="button" data-kind="contacts" class="on">Contacts (<span id="ncontacts">0</span>)</button><button type="button" data-kind="addresses">Addresses seen in email (<span id="naddresses">0</span>)</button></div>
+ <form id="abform"><input id="abq" type="search" placeholder="Name, company, email, phone, city, notes" size="40"><button>Search</button></form>
+ <div id="abcount" class="note"></div>
+ <div class="split"><div><ul id="abresults"></ul><button type="button" id="abmore" hidden>Show 100 more</button></div><article id="abdetail">Select a contact.</article></div>
+ <h2>Export</h2><p class="note" id="addrinfo"></p>
+ <p>Contacts, with all details: <a class="btn" id="dl-ccsv" href="#">CSV</a> <a class="btn" id="dl-cvcf" href="#">vCard</a> <a class="btn" id="dl-cjson" href="#">JSON</a></p>
+ <p>Addresses seen in email: <a class="btn" id="dl-csv" href="#">CSV</a> <a class="btn" id="dl-vcf" href="#">vCard</a> <a class="btn" id="dl-json" href="#">JSON</a></p>
+ <p class="note">Exports use the Address Book app's field names, so no column mapping is needed. Details it has no field for are added to the notes.</p>
  <h2>Writing reference</h2><p>Your own words from messages sent from your addresses (quoted text removed).</p>
  <a class="btn" id="dl-style" href="#">Download my-emails.txt</a>
 </section>
@@ -59,6 +64,10 @@
  <button id="browseroots" type="button">Browse NAS folders (after signing in)</button>
  <h3>You</h3>
  <label>My email addresses (one per line)<textarea id="myaddr" rows="4"></textarea></label>
+ <h3>Leave out of the archive</h3>
+ <label>Outlook folders that are never imported, with everything inside them (one name per line)<textarea id="skipfolders" rows="3"></textarea></label>
+ <button id="removeskipped" type="button">Remove these folders from the archive…</button> <span id="removestatus" aria-live="polite"></span>
+ <p></p>
  <button id="savesettings">Save</button><p id="settingsmsg"></p>
  <p>Search index: <code id="indexpath"></code> (kept local for speed).</p>
  <p class="note">Changing the file location does not move existing files. Move the folder yourself, then point here and run Repair.</p>

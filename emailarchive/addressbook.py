@@ -31,6 +31,18 @@ def contacts(con):
     return out
 
 
+def search(con, q: str = "", limit: int = 100, offset: int = 0) -> dict:
+    """Addresses seen in emails, the most frequent first."""
+    cond, args = "", []
+    for word in q.split():
+        cond += (" AND " if cond else " WHERE ") + "(email LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\')"
+        args += ["%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"] * 2
+    total = con.execute("SELECT COUNT(*) FROM addresses" + cond, args).fetchone()[0]  # nosec B608 - fragments are constants
+    rows = con.execute("SELECT email, name, count FROM addresses" + cond + " ORDER BY count DESC, email LIMIT ? OFFSET ?",  # nosec B608 - fragments are constants
+                       args + [max(1, min(int(limit), 500)), max(0, int(offset))])
+    return {"total": total, "results": [dict(r) for r in rows]}
+
+
 def to_csv(con) -> str:
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=FIELDS, lineterminator="\r\n")
