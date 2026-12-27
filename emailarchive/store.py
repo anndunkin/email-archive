@@ -84,9 +84,12 @@ class Store:
         self._do(self.backend.write, trel, readable.render_file(record))
         return jrel, trel
 
-    def write_attachment(self, name: str, data: bytes):
+    def write_attachment(self, name: str, data: bytes, saved: dict = None):
         """Save with the original name; same name + same bytes reuses the file,
-        same name + different bytes gets ' (2)', ' (3)'... Returns (rel_path, sha256)."""
+        same name + different bytes gets ' (2)', ' (3)'... Returns (rel_path, sha256).
+        saved: {lower-case rel_path: sha256} of files already in the index. It avoids reading every same-named
+        file (image001.png and so on) back from a NAS just to compare it."""
+        saved = {} if saved is None else saved
         digest = sha256_bytes(data)
         name = safe_filename(name)
         stem, dot, ext = name.rpartition(".")
@@ -96,8 +99,15 @@ class Store:
         while True:
             cand = name if n == 1 else f"{stem} ({n}){'.' + ext if ext else ''}"
             rel = f"attachments/{cand}"
+            seen = saved.get(rel.lower())
+            if seen and seen != digest:
+                n += 1
+                continue
             if not self._do(self.backend.exists, rel):
                 self._do(self.backend.write, rel, data)
+                saved[rel.lower()] = digest
+                return rel, digest
+            if seen:
                 return rel, digest
             if self._do(self.backend.sha256, rel) == digest:
                 return rel, digest

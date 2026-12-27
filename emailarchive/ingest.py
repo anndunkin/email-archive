@@ -68,6 +68,7 @@ def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, forc
                       (str(p), display_name or p.name, size, digest, "running", now))
     source_id = cur.lastrowid
     con.commit()
+    saved = {r[0].lower(): r[1] for r in con.execute("SELECT rel_path, sha256 FROM attachments")}
     try:
         for m in read_pst(str(p)):
             total += 1
@@ -82,7 +83,7 @@ def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, forc
                     if a.embedded:
                         embedded.append(a.name)
                         continue
-                    rel, h = store.write_attachment(a.name, a.data)
+                    rel, h = store.write_attachment(a.name, a.data, saved)
                     atts.append({"orig_name": a.name, "rel_path": rel, "size": len(a.data), "sha256": h})
                 attached += len(atts)
                 body_html = htmlclean.sanitize(m.body_html, htmlclean.cid_map(
@@ -139,11 +140,14 @@ def check_files(con, paths, progress=None):
 
 def index_record(con, r: dict, rel_path: str, source_id=None, readable_path: str = ""):
     """Insert one stored message record into the index (used by ingest and rebuild)."""
+    # Removing an old search entry reads the whole search table, so it is only done when there is one to remove.
+    known = con.execute("SELECT 1 FROM messages WHERE id=?", (r["id"],)).fetchone()
     con.execute("INSERT OR REPLACE INTO messages(id,message_id,subject,sender_name,sender_email,date,folder,body,"
                 "has_attachments,is_mine,source_id,rel_path,readable_path,body_html) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (r["id"], r["message_id"], r["subject"], r["sender_name"], r["sender_email"], r["date"], r["folder"],
                  r["body"], int(bool(r["attachments"])), r.get("is_mine", 0), source_id, rel_path, readable_path, r.get("body_html", "")))
-    con.execute("DELETE FROM msg_fts WHERE msg_id=?", (r["id"],))
+    if known:
+        con.execute("DELETE FROM msg_fts WHERE msg_id=?", (r["id"],))
     con.execute("INSERT INTO msg_fts(msg_id,subject,sender,body) VALUES (?,?,?,?)",
                 (r["id"], r["subject"], f'{r["sender_name"]} {r["sender_email"]}', r["body"]))
     con.execute("DELETE FROM recipients WHERE msg_id=?", (r["id"],))

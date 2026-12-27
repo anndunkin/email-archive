@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.1
+
+### Fixed
+- Importing became very slow once the archive held tens of thousands of emails: the whole search table was read for every new email. It no longer is.
+- Attachments that share a name (such as image001.png) are compared using the index instead of being read back from the NAS one by one.
+
 ## 1.0.0
 
 ### Changed

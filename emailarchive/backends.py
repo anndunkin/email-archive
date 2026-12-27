@@ -59,9 +59,13 @@ class LocalBackend:
 
     def write(self, rel, data: bytes):
         p = self._p(rel)
-        p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_name(p.name + ".tmp")
-        with open(tmp, "wb") as f:
+        try:
+            f = open(tmp, "wb")
+        except FileNotFoundError:  # first file in this folder
+            p.parent.mkdir(parents=True, exist_ok=True)
+            f = open(tmp, "wb")
+        with f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
