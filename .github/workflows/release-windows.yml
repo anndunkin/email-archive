@@ -9,15 +9,19 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: {python-version: "3.13"}
-      - run: pip install -r requirements.txt pyinstaller pytest httpx wsgidav cheroot websocket-client
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version: "3.14", check-latest: true}
+      - run: pip install -r requirements.txt pyinstaller pytest httpx wsgidav cheroot websocket-client pip-audit
       - name: Build the PST library with attached-email and contact support
         run: |
           python packaging/libpff/build.py wheels
           pip install --force-reinstall --no-index --find-links wheels libpff-python
       - run: python -m pytest -q
+      - name: Audit the packages that go into the installer
+        run: |
+          python -c "import sys, ssl, sqlite3, pyexpat; print(sys.version, ssl.OPENSSL_VERSION, 'SQLite', sqlite3.sqlite_version, pyexpat.EXPAT_VERSION)"
+          pip-audit
       - run: python -m PyInstaller packaging/emailarchive.spec --noconfirm
       - run: choco install innosetup -y
       - name: Build installer
@@ -116,8 +120,11 @@ jobs:
           if (Test-Path "$dir\EmailArchive.exe") { throw "uninstall left the exe" }
           if (-not (Test-Path "$data\keepme.txt")) { throw "uninstall removed user data" }
           Write-Host "installer smoke test passed"
+      - name: Upgrade from the previous release
+        shell: pwsh
+        run: packaging\test_upgrade.ps1 1.2.0
       - if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with: {files: "dist-installer/*.exe"}
       # Runs before a new test installer is uploaded, and after a release is published.
       # Only workflow artifacts are deleted; installers on GitHub Releases are not touched.
@@ -134,5 +141,5 @@ jobs:
           done
       - name: Upload test installer
         if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: installer, path: dist-installer/*.exe, if-no-files-found: error, retention-days: 1}

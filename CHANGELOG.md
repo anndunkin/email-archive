@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 1.2.1
+
+### Security
+- The Windows app and the Docker image now include Python 3.14 instead of 3.13. Python 3.13 no longer gets Windows builds, so its latest security fixes could not reach the app.
+- Upgrading removes the library files of the earlier version, so the old Python is not left behind. Your index, settings and archive are not touched.
+
+### Build
+- The Windows build checks the packages it includes for known vulnerabilities, and tests an upgrade from 1.2.0 with saved emails and contacts. The Docker image is built on every change.
+- Updated the GitHub Actions and pinned them to exact versions.
 - Test installers built by GitHub are uploaded only on manual runs, kept for 1 day at most, and deleted when a newer one replaces them or a release is published. Release downloads are unchanged.
 
 ## 1.2.0
