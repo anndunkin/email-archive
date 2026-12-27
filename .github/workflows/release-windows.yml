@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+  actions: write  # needed to delete test installers that are no longer needed
 jobs:
   build:
     runs-on: windows-latest
@@ -115,8 +116,23 @@ jobs:
           if (Test-Path "$dir\EmailArchive.exe") { throw "uninstall left the exe" }
           if (-not (Test-Path "$data\keepme.txt")) { throw "uninstall removed user data" }
           Write-Host "installer smoke test passed"
-      - uses: actions/upload-artifact@v4
-        with: {name: installer, path: dist-installer/*.exe}
       - if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with: {files: "dist-installer/*.exe"}
+      # Runs before a new test installer is uploaded, and after a release is published.
+      # Only workflow artifacts are deleted; installers on GitHub Releases are not touched.
+      - name: Delete test installers that are no longer needed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          IDS=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=installer&per_page=100" --jq '.artifacts[] | select(.expired | not) | .id')
+          for ID in $IDS; do
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ID"
+            echo "Deleted test installer artifact $ID"
+          done
+      - name: Upload test installer
+        if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'
+        uses: actions/upload-artifact@v4
+        with: {name: installer, path: dist-installer/*.exe, if-no-files-found: error, retention-days: 1}
