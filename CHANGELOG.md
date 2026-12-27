@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.0
+
+### Added
+- Import saves files to the NAS in groups, up to 8 at a time, without using space on this computer. A group is added to the index only when all its files are saved. WebDAV and UGREENlink locations still save one file at a time.
+- Stop import button. Importing the same file again continues where it stopped.
+
+### Changed
+- The time left is based on emails actually being saved, so going past emails already in the archive no longer distorts it.
+- A brief network problem no longer ends an import: each file is tried three times.
+- An import that was cut off is listed as "interrupted" instead of "running" after the next start.
+
 ## 1.0.1
 
 ### Fixed

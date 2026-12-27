@@ -181,6 +181,7 @@ async function loadSources() {
     el("td", {className: "num", textContent: x.duplicates}), el("td", {textContent: x.status}))));
 }
 const fmtTime = sec => { sec = Math.max(0, Math.round(sec)); return Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0"); };
+const fmtLeft = sec => sec < 90 ? "a minute" : sec < 5400 ? Math.round(sec / 60) + " minutes" : (sec / 3600).toFixed(1) + " hours";
 function describeJob(j) {
   const n = v => Number(v || 0).toLocaleString();
   const lines = [j.file ? "File: " + j.file : ""];
@@ -196,14 +197,19 @@ function describeJob(j) {
     else lines.push(`${label}: ${n(j.processed)} messages`);
     if (j.phase === "importing") lines.push(`New ${n(j.added)}, duplicates ${n(j.duplicates)}, attachments saved ${n(j.attachments)}, calendar entries and tasks skipped ${n(j.skipped)}`);
     if (j.folder) lines.push("Folder: " + j.folder);
-    if (j.expected && j.processed > 0 && j.processed < j.expected) lines.push(`Elapsed ${fmtTime(j.elapsed)}, about ${fmtTime(j.elapsed * (j.expected - j.processed) / j.processed)} left`);
+    if (j.stop && j.status !== "stopped") lines.push("Stopping after the emails being saved now...");
+    else if (j.seconds_left != null) lines.push(`Elapsed ${fmtTime(j.elapsed)}, about ${fmtLeft(j.seconds_left)} left`);
+    else if (j.phase === "importing" && j.processed < j.expected) lines.push(j.duplicates && !j.added ? "Going past emails that are already in the archive..." : "Working out the time left...");
   }
   if (j.status === "done" && j.result) { pct = 100; lines.push("Finished. " + JSON.stringify(j.result)); }
+  if (j.status === "stopped") lines.push(`Stopped. ${n(j.result.added)} new emails were saved. Import the same file again to continue.`);
   if (j.status === "error") lines.push("Error: " + j.error);
   return {text: lines.filter(Boolean).join("\n"), pct};
 }
 async function runJob(r, onDone) {
   const st = $("#jobstatus"), bar = $("#jobbar");
+  const stop = $("#jobstop"); stop.hidden = !!onDone; stop.disabled = false;
+  stop.onclick = async () => { stop.disabled = true; try { await post(`/api/jobs/${r.job}/stop`, {}); } catch (x) { stop.disabled = false; alert(x.message); } };
   st.textContent = "Starting..."; bar.hidden = false; bar.removeAttribute("value");
   const t = setInterval(async () => {
     let j;
@@ -211,7 +217,7 @@ async function runJob(r, onDone) {
     if (j.status === "skipped") { st.textContent = `Skipped: ${j.file}\n${j.reason}.\nFirst imported ${j.previously.imported_at.replace("T", " ")} as ${j.previously.name} (${j.previously.total} messages). Tick the box above to import it again anyway.`; bar.hidden = true; }
     else if (onDone) { st.textContent = `${j.status}: ${j.processed || 0}/${j.total || "?"} file(s) checked`; bar.hidden = true; }
     else { const d = describeJob(j); st.textContent = d.text; if (d.pct === null) bar.removeAttribute("value"); else bar.value = d.pct; }
-    if (["done", "error", "skipped"].includes(j.status)) { clearInterval(t); if (!onDone && j.status !== "skipped") bar.hidden = j.status === "error"; loadInfo(); loadSources(); if (onDone) onDone(j); }
+    if (["done", "error", "skipped", "stopped"].includes(j.status)) { clearInterval(t); stop.hidden = true; if (!onDone && j.status !== "skipped") bar.hidden = j.status === "error"; loadInfo(); loadSources(); if (onDone) onDone(j); }
   }, 500);
 }
 $("#pathform").onsubmit = async e => { e.preventDefault(); try { runJob(await post("/api/ingest/path", {path: $("#pstpath").value, force: $("#force").checked})); } catch (x) { alert(x.message); } };

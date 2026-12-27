@@ -2,7 +2,7 @@
 
 Searchable archive for old email held in `.pst` files. Python (FastAPI + SQLite FTS5) with a browser UI. Runs as a Windows desktop app or as a Docker service on a NAS. No PHP.
 
-**Current release: v1.0.1**
+**Current release: v1.1.0**
 
 ## How it stores data
 - Search index (`index.db`) and settings live locally (`%APPDATA%\EmailArchive`) for speed.
@@ -10,7 +10,7 @@ Searchable archive for old email held in `.pst` files. Python (FastAPI + SQLite 
 - Upgrading from 0.6.x or earlier: the search index is replaced (the old one is kept as `index.db.before-0.7`). Import your PST files again to get the original formatting, then use Files > Remove old-format message files.
 - Reading: the Search tab shows the message in a sandboxed frame. Attachments have Open (uses the Windows default program; programs, scripts, HTML and macro documents are refused) and Save as.
 - Network folders: every path box has a Network... button, an in-app folder browser that accepts `\\nas\share` paths.
-- Ingest shows progress: file check, message count, then messages processed, new/duplicate/attachment counts, current folder and time left.
+- Ingest shows progress: file check, message count, then messages processed, new/duplicate/attachment counts, current folder and time left. Files are saved to the NAS in groups, several at a time. Stop import ends it after the current group; importing the same file again continues it without duplicates.
 - The files are the source of truth: Repair rebuilds the whole index from them.
 
 ## Features
@@ -34,7 +34,7 @@ NAS / Docker: `EMAILARCHIVE_TOKEN=<long random value> docker compose up -d` (edi
 ## Security
 Binds to localhost by default; bearer-token auth for network use; mutating requests need a custom header (CSRF); strict CSP, no inline script; all store paths validated against traversal; parameterized SQL and sanitized FTS queries; CSV formula-injection neutralized; destructive actions need confirmation. CI runs tests, `bandit` and `pip-audit`.
 
-## Home and away NAS access (v1.0.1)
+## Home and away NAS access (v1.1.0)
 Settings hold two locations. Home is a folder, drive or SMB path. Away is your UGREENlink address
 (for example `https://ug.link/yourid`), the NAS username, and the folder on the NAS. At startup the app
 connects to the home location by itself, and asks how to connect only if it cannot be reached. Until a home location is
@@ -59,7 +59,7 @@ use a browser tab instead (this is also the automatic fallback if the window can
 Download `EmailArchiveSetup-<version>.exe` from the Releases page and run it (no administrator rights needed).
 Uninstalling keeps your index and settings.
 
-## Known limits (v1.0.1)
+## Known limits (v1.1.0)
 - Mailing-address detection is US-format only. Addresses in bodies are exported as separate entries, not attached to a person.
 - Password-protected PSTs, multi-location storage, EML/MBOX export and moving the whole archive root are not included yet.
 - RTF formatting is converted to text, not rendered.

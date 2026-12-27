@@ -75,20 +75,24 @@ class Store:
     def listdir(self, rel=""): return self._do(self.backend.listdir, self.norm(rel) if rel else "")
     def walk_files(self, rel=""): return self._do(lambda r: list(self.backend.walk_files(r)), self.norm(rel) if rel else "")
 
-    def write_message(self, record: dict):
-        """Write the machine record (_data/) and the readable text file (messages/). Returns (json_rel, text_rel)."""
+    def write_message(self, record: dict, put=None):
+        """Write the machine record (_data/) and the readable text file (messages/). Returns (json_rel, text_rel).
+        put(rel, data) replaces the direct write, so an import can save several files at once."""
         from . import readable
         jrel = readable.json_path(record["id"], record.get("date", ""))
         trel = readable.readable_path(record)
-        self._do(self.backend.write, jrel, json.dumps(record, ensure_ascii=False, indent=1).encode("utf-8"))
-        self._do(self.backend.write, trel, readable.render_file(record))
+        put = put or self.write
+        put(jrel, json.dumps(record, ensure_ascii=False, indent=1).encode("utf-8"))
+        put(trel, readable.render_file(record))
         return jrel, trel
 
-    def write_attachment(self, name: str, data: bytes, saved: dict = None):
+    def write_attachment(self, name: str, data: bytes, saved: dict = None, put=None, names=None):
         """Save with the original name; same name + same bytes reuses the file,
         same name + different bytes gets ' (2)', ' (3)'... Returns (rel_path, sha256).
         saved: {lower-case rel_path: sha256} of files already in the index. It avoids reading every same-named
-        file (image001.png and so on) back from a NAS just to compare it."""
+        file (image001.png and so on) back from a NAS just to compare it.
+        names: lower-case names present in attachments/, to avoid asking the NAS about each file."""
+        put = put or self.write
         saved = {} if saved is None else saved
         digest = sha256_bytes(data)
         name = safe_filename(name)
@@ -103,9 +107,12 @@ class Store:
             if seen and seen != digest:
                 n += 1
                 continue
-            if not self._do(self.backend.exists, rel):
-                self._do(self.backend.write, rel, data)
+            there = cand.lower() in names if names is not None else self._do(self.backend.exists, rel)
+            if not there:
+                put(rel, data)
                 saved[rel.lower()] = digest
+                if names is not None:
+                    names.add(cand.lower())
                 return rel, digest
             if seen:
                 return rel, digest

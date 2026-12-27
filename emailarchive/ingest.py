@@ -1,5 +1,8 @@
 import datetime as dt
 import hashlib
+import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import extract
@@ -43,10 +46,56 @@ def find_source(con, sha256: str):
     return dict(r) if r else None
 
 
-def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, force=False, display_name=None) -> dict:
+GROUP_MESSAGES, GROUP_BYTES, GROUP_SECONDS = 200, 64_000_000, 10
+
+
+class GroupWriter:
+    """Saves files several at a time. wait() returns when every file handed over so far is on the store."""
+
+    def __init__(self, store: Store):
+        n = getattr(store.backend, "parallel_writes", 1)  # web-based locations take one request at a time
+        self.store, self.bytes, self.jobs = store, 0, []
+        self.pool = ThreadPoolExecutor(n, thread_name_prefix="nas-write") if n > 1 else None
+
+    def _write(self, rel, data):
+        for pause in (0.5, 2, None):
+            try:
+                return self.store.write(rel, data)
+            except OSError:  # a short network hiccup or a file briefly locked by a virus scanner
+                if pause is None:
+                    raise
+                time.sleep(pause)
+
+    def put(self, rel, data):
+        self.bytes += len(data)
+        if self.pool:
+            self.jobs.append(self.pool.submit(self._write, rel, data))
+        else:
+            self._write(rel, data)
+
+    def wait(self):
+        jobs, self.jobs, self.bytes = self.jobs, [], 0
+        for j in jobs:
+            j.result()
+
+    def close(self):
+        if self.pool:
+            self.pool.shutdown(wait=True, cancel_futures=True)
+
+
+def mark_interrupted(con):
+    """At startup nothing is importing, so an import still listed as running was cut off."""
+    con.execute("UPDATE sources SET status='interrupted' WHERE status='running'")
+    con.commit()
+
+
+def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, force=False, display_name=None,
+               should_stop=None) -> dict:
     """Import one PST. A file whose content hash was already imported is refused unless force=True.
     Files are identified by content, so a renamed or copied PST is still recognised.
-    progress(info) receives a dict: phase (hashing | counting | importing), plus counts for that phase."""
+    progress(info) receives a dict: phase (hashing | counting | importing), plus counts for that phase.
+    Files are saved in groups; a group enters the index only when all its files are on the store, so an import can be
+    stopped (should_stop() returns True) or cut off at any point and continued by importing the same file again."""
     report = progress or (lambda info: None)
     p = Path(pst_path)
     size = p.stat().st_size
@@ -69,21 +118,43 @@ def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, forc
     source_id = cur.lastrowid
     con.commit()
     saved = {r[0].lower(): r[1] for r in con.execute("SELECT rel_path, sha256 FROM attachments")}
+    names = {e.name.lower() for e in store.listdir("attachments")}
+    writer = GroupWriter(store)
+    group, group_ids, committed, began, stopped = [], set(), 0, None, False
+    pace = deque(maxlen=30)  # (seconds, messages) of recent groups: skipped messages would distort the time left
+
+    def save_group():
+        nonlocal committed, began
+        writer.wait()
+        for rec, jrel, trel in group:
+            index_record(con, rec, jrel, source_id, trel)
+        con.commit()
+        committed += len(group)
+        if began:
+            pace.append((time.monotonic() - began[0], total - began[1]))
+        group.clear()
+        group_ids.clear()
+        began = None
+
     try:
         for m in read_pst(str(p)):
+            if should_stop and should_stop():
+                stopped = True
+                break
             total += 1
             mid = msg_id_for(m)
             if m.is_left_out:
                 skipped += 1
-            elif con.execute("SELECT 1 FROM messages WHERE id=?", (mid,)).fetchone():
+            elif mid in group_ids or con.execute("SELECT 1 FROM messages WHERE id=?", (mid,)).fetchone():
                 dup += 1
             else:
+                began = began or (time.monotonic(), total - 1)
                 atts, embedded = [], []
                 for a in m.attachments:
                     if a.embedded:
                         embedded.append(a.name)
                         continue
-                    rel, h = store.write_attachment(a.name, a.data, saved)
+                    rel, h = store.write_attachment(a.name, a.data, saved, writer.put, names)
                     atts.append({"orig_name": a.name, "rel_path": rel, "size": len(a.data), "sha256": h})
                 attached += len(atts)
                 body_html = htmlclean.sanitize(m.body_html, htmlclean.cid_map(
@@ -95,23 +166,29 @@ def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, forc
                           "recipients": [{"kind": k, "name": n, "email": e} for k, n, e in m.recipients],
                           "attachments": atts, **({"embedded_messages": embedded} if embedded else {}),
                           "is_mine": is_mine, "source": p.name}
-                jrel, trel = store.write_message(record)
-                index_record(con, record, jrel, source_id, trel)
+                group.append((record, *store.write_message(record, writer.put)))
+                group_ids.add(mid)
                 added += 1
-            if total % 5 == 0 or total == expected:
-                con.commit()
+            if group and (len(group) >= GROUP_MESSAGES or writer.bytes >= GROUP_BYTES or time.monotonic() - began[0] >= GROUP_SECONDS):
+                save_group()
+            spent, seen = sum(x[0] for x in pace), sum(x[1] for x in pace)
             report({"phase": "importing", "processed": total, "expected": expected, "added": added,
-                    "duplicates": dup, "attachments": attached, "skipped": skipped, "folder": m.folder})
+                    "duplicates": dup, "attachments": attached, "skipped": skipped, "folder": m.folder,
+                    "seconds_left": round((expected - total) * spent / seen) if seen and expected > total else None})
+        save_group()
     except Exception:
+        con.rollback()
         con.execute("UPDATE sources SET status='failed', total=?, added=?, duplicates=? WHERE id=?",
-                    (total, added, dup, source_id))
+                    (total, committed, dup, source_id))
         con.commit()
         raise
-    con.execute("UPDATE sources SET status='complete', total=?, added=?, duplicates=? WHERE id=?",
-                (total, added, dup, source_id))
+    finally:
+        writer.close()
+    con.execute("UPDATE sources SET status=?, total=?, added=?, duplicates=? WHERE id=?",
+                ("stopped" if stopped else "complete", total, added, dup, source_id))
     con.commit()
     return {"source_id": source_id, "sha256": digest, "total": total, "added": added, "duplicates": dup,
-            "attachments": attached, "skipped": skipped}
+            "attachments": attached, "skipped": skipped, "stopped": stopped}
 
 
 def list_sources(con):

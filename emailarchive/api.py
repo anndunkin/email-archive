@@ -108,6 +108,9 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
             return override
         return ugos.resolve_base_url(ugos.alias_from_link(cfg.data.get("remote_link", "")))
 
+    start_con = db.connect(cfg.index_path)
+    ingest.mark_interrupted(start_con)
+    start_con.close()
     shutil.rmtree(open_folder(), ignore_errors=True)  # copies made to open attachments last time
     if on_nas:
         _attach(LocalBackend(cfg.store_root), "home")
@@ -261,8 +264,9 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
             jobs[job_id].update(status="hashing", phase="hashing")
             res = ingest.ingest_pst(con, store, pst_path, cfg.my_addresses,
                                     progress=lambda i: jobs[job_id].update(i, status="hashing" if i["phase"] == "hashing" else "running"),
-                                    force=force, display_name=display_name)
-            jobs[job_id].update(status="done", result=res)
+                                    force=force, display_name=display_name,
+                                    should_stop=lambda: jobs[job_id].get("stop", False))
+            jobs[job_id].update(status="stopped" if res["stopped"] else "done", result=res)
         except ingest.AlreadyIngested as dup:
             src = dup.source
             jobs[job_id].update(status="skipped", reason="This file was already ingested (identical content)",
@@ -335,6 +339,14 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
         if job_id not in jobs:
             raise HTTPException(404, "Unknown job")
         return {**jobs[job_id], "elapsed": round(time.time() - jobs[job_id].get("started", time.time()), 1)}
+
+    @app.post("/api/jobs/{job_id}/stop")
+    def stop_job(job_id: str):
+        """Finish the group being saved, then stop. Importing the same file again continues from there."""
+        if job_id not in jobs:
+            raise HTTPException(404, "Unknown job")
+        jobs[job_id]["stop"] = True
+        return {"stopping": True}
 
     # ---- search / read ------------------------------------------------------------------
     @app.get("/api/search")

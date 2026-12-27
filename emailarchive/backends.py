@@ -25,6 +25,7 @@ class Entry:
 
 class LocalBackend:
     kind = "home"
+    parallel_writes = 8  # most of a write to a NAS is waiting, so several are done at once
 
     def refresh(self):
         """Nothing is cached for a local folder."""
@@ -33,6 +34,7 @@ class LocalBackend:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.root = self.root.resolve()
+        self._folders = {}  # checked folders: each check costs a NAS several requests
 
     def describe(self):
         return str(self.root)
@@ -58,7 +60,12 @@ class LocalBackend:
         return self._p(rel).read_bytes()
 
     def write(self, rel, data: bytes):
-        p = self._p(rel)
+        folder, _, name = rel.rpartition("/")
+        if name in ("", ".", ".."):
+            raise BackendError("Invalid file name")
+        if folder not in self._folders:
+            self._folders[folder] = self._p(folder)
+        p = self._folders[folder] / name
         tmp = p.with_name(p.name + ".tmp")
         try:
             f = open(tmp, "wb")

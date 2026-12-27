@@ -21,7 +21,7 @@
  <form id="pathform"><input id="pstpath" placeholder="Path to .pst (local, mapped drive, or \\nas\share\file.pst)" size="60"><button type="button" class="native" data-pick="file" data-target="pstpath" hidden>Browse…</button><button type="button" class="netpick" data-mode="pst" data-target="pstpath">Network…</button><button>Import from path</button></form>
  <form id="upform"><input type="file" id="pstfile" accept=".pst"><button>Upload and import</button></form>
  <label class="inline"><input type="checkbox" id="force"> Import again even if this exact file was already ingested</label>
- <progress id="jobbar" max="100" value="0" hidden style="width:100%"></progress>
+ <progress id="jobbar" max="100" value="0" hidden style="width:100%"></progress> <button id="jobstop" type="button" hidden>Stop import</button>
  <pre id="jobstatus" aria-live="polite"></pre>
  <h2>Check before you hand over files</h2>
  <p>Enter a .pst file or a folder of .pst files to see which have already been ingested. Files are compared by content, so renamed copies are recognized.</p>
