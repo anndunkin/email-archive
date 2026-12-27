@@ -1,8 +1,8 @@
-FROM python:3.13 AS pst
+FROM python:3.14 AS pst
 COPY packaging/libpff/build.py /build.py
 RUN python /build.py /wheels
 
-FROM python:3.13-slim
+FROM python:3.14-slim
 WORKDIR /app
 COPY requirements.txt .
 COPY --from=pst /wheels /wheels

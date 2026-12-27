@@ -16,6 +16,9 @@ PrivilegesRequired=lowest
 UninstallDisplayName=Email Archive
 CloseApplications=force
 RestartApplications=no
+[InstallDelete]
+; libraries of earlier versions; the folder holds no user data
+Type: filesandordirs; Name: "{app}\_internal"
 [Files]
 Source: "..\dist\EmailArchive\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 [Icons]

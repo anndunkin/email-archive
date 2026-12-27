@@ -2,7 +2,7 @@
 
 Searchable archive for old email held in `.pst` files. Python (FastAPI + SQLite FTS5) with a browser UI. Runs as a Windows desktop app or as a Docker service on a NAS. No PHP.
 
-**Current release: v1.2.0**
+**Current release: v1.2.1**
 
 ## How it stores data
 - Search index (`index.db`) and settings live locally (`%APPDATA%\EmailArchive`) for speed.
@@ -44,7 +44,7 @@ NAS / Docker: `EMAILARCHIVE_TOKEN=<long random value> docker compose up -d` (edi
 ## Security
 Binds to localhost by default; bearer-token auth for network use; mutating requests need a custom header (CSRF); strict CSP, no inline script; all store paths validated against traversal; parameterized SQL and sanitized FTS queries; CSV formula-injection neutralized; destructive actions need confirmation. CI runs tests, `bandit` and `pip-audit`.
 
-## Home and away NAS access (v1.2.0)
+## Home and away NAS access (v1.2.1)
 Settings hold two locations. Home is a folder, drive or SMB path. Away is your UGREENlink address
 (for example `https://ug.link/yourid`), the NAS username, and the folder on the NAS. At startup the app
 connects to the home location by itself, and asks how to connect only if it cannot be reached. Until a home location is
@@ -69,13 +69,14 @@ use a browser tab instead (this is also the automatic fallback if the window can
 Download `EmailArchiveSetup-<version>.exe` from the Releases page and run it (no administrator rights needed).
 Uninstalling keeps your index and settings.
 
-## Known limits (v1.2.0)
+## Known limits (v1.2.1)
 - Mailing-address detection is US-format only. Addresses in bodies are exported as separate entries, not attached to a person.
 - Password-protected PSTs, multi-location storage, EML/MBOX export and moving the whole archive root are not included yet.
 - RTF formatting is converted to text, not rendered.
 - PSTs imported with 0.1.0 have no recorded hash; re-import them once (no duplicate messages result) so they can be recognized.
 
 ## Development
+Releases and the Docker image use Python 3.14. Python 3.13 no longer gets Windows builds, so its security fixes would not reach the installer.
 ```
 pip install -r requirements-dev.txt
 python -m pytest -q
