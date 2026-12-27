@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1
+
+### Fixed
+- On Windows, saving several files at once into a new folder could stop an import with "Path escapes the archive store". This was found by the build tests, so 1.1.0 has no installer.
+
 ## 1.1.0
 
 ### Added

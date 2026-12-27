@@ -23,6 +23,13 @@ class Entry:
     mtime: float = 0.0
 
 
+def plain_path(p: str) -> str:
+    """Drop the long-path prefix Windows leaves on a resolved path if the folder is created during the lookup."""
+    if p.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + p[8:]
+    return p[4:] if p.startswith("\\\\?\\") else p
+
+
 class LocalBackend:
     kind = "home"
     parallel_writes = 8  # most of a write to a NAS is waiting, so several are done at once
@@ -33,14 +40,14 @@ class LocalBackend:
     def __init__(self, root):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
-        self.root = self.root.resolve()
+        self.root = Path(plain_path(str(self.root.resolve())))
         self._folders = {}  # checked folders: each check costs a NAS several requests
 
     def describe(self):
         return str(self.root)
 
     def _p(self, rel: str) -> Path:
-        p = (self.root / rel).resolve() if rel else self.root
+        p = Path(plain_path(str((self.root / rel).resolve()))) if rel else self.root
         if p != self.root and self.root not in p.parents:
             raise BackendError("Path escapes the archive store")
         return p

@@ -179,3 +179,18 @@ def test_direct_write_cannot_leave_the_archive(tmp_path):
         except Exception:
             pass
     assert [p.name for p in tmp_path.iterdir()] == ["nas"]
+
+
+def test_many_threads_can_create_the_same_new_folders(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    store = Store(tmp_path / "nas")
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda n: store.write(f"messages/{n // 8}/a/{n}.txt", b"x"), range(1600)))
+    assert len(list((tmp_path / "nas").rglob("*.txt"))) == 1600
+
+
+def test_long_path_prefix_is_dropped():
+    from emailarchive.backends import plain_path
+    assert plain_path("\\\\?\\C:\\a") == "C:\\a"
+    assert plain_path("\\\\?\\UNC\\nas\\share\\a") == "\\\\nas\\share\\a"
+    assert plain_path("\\\\nas\\share") == "\\\\nas\\share" and plain_path("/x") == "/x"
