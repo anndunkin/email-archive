@@ -26,7 +26,7 @@ def attachments_for(con, ids) -> dict:
     return out
 
 
-def search(con, q="", sender="", date_from="", date_to="", has_attachment=False, limit=50, offset=0, attachment_name=""):
+def search(con, q="", sender="", date_from="", date_to="", has_attachment=False, limit=50, offset=0, attachment_name="", kind=""):
     limit = max(1, min(int(limit), 200))
     offset = max(0, int(offset))
     where, args = [], []
@@ -50,6 +50,11 @@ def search(con, q="", sender="", date_from="", date_to="", has_attachment=False,
     if attachment_name:
         where.append("m.id IN (SELECT msg_id FROM attachments WHERE orig_name LIKE ? ESCAPE '\\')")
         args.append(_like(attachment_name))
+    if kind == "email":
+        where.append("m.id NOT IN (SELECT msg_id FROM item_kinds)")
+    elif kind:
+        where.append("m.id IN (SELECT msg_id FROM item_kinds WHERE kind=?)")
+        args.append(kind)
     if where:
         sql += " WHERE " + " AND ".join(where)
     count_sql = "SELECT COUNT(*) FROM (" + sql + ")"  # nosec B608 - fragments are constants; values are bound
@@ -59,4 +64,6 @@ def search(con, q="", sender="", date_from="", date_to="", has_attachment=False,
     att = attachments_for(con, [r["id"] for r in rows])
     for r in rows:
         r["attachments"] = att.get(r["id"], [])
+        found = con.execute("SELECT kind FROM item_kinds WHERE msg_id=?", (r["id"],)).fetchone()
+        r["kind"] = found[0] if found else "email"
     return {"total": total, "results": rows}

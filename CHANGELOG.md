@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 1.3.0
+
+### Added
+- Sticky notes, chats and journal entries have their own categories: choose what to show on the Search tab.
+- Pictures and documents that were pasted into an email as embedded objects are saved as normal files, next to the original object.
+- The text and files of digitally signed emails are shown and can be searched. The signed original is kept. Encrypted emails say that they are encrypted.
+- Sound of Outlook voice notes is saved as a WAV file.
+- Files that an email linked to on OneDrive or SharePoint are listed with their link. Earlier versions reported them as damaged attachments.
+- Update archive: a one-time button that adds categories, pictures and signed text to what is already saved. It can be stopped and continued.
+
+### Changed
+- When another copy of a saved email has files, attached emails, links or text that the saved one lacks, they are added to it. Files imported by an earlier version can be imported again for this without choosing "import again".
+- Meetings of a series have the same message ID in Outlook. They are now told apart by their subject, so each one is saved with its own agenda and files.
+- Failed, stopped and interrupted imports disappear from the list once the same file has been imported completely.
+- Outlook free/busy data is never imported, and the System Access folder is on the list of folders to leave out.
+- An import waits when the index is in use instead of failing, and opening the app no longer writes to the index.
+
 ## 1.2.1
 
 ### Security

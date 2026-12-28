@@ -133,7 +133,7 @@ def repair(con, store: Store, my_addresses=()) -> dict:
     """Rebuild the index from the message records on the store (the files are the source of truth).
     Reads _data/ and, for archives made before 0.6, the old messages/**/*.json records."""
     mine = {a.lower() for a in my_addresses}
-    for t in ("messages", "recipients", "attachments", "addresses", "postal", "msg_fts", "attached_emails", "contacts"):
+    for t in ("messages", "recipients", "attachments", "addresses", "postal", "msg_fts", "attached_emails", "contacts", "item_kinds", "web_links"):
         con.execute(f"DELETE FROM {t}")  # nosec B608 - fixed table names
     rebuilt, bad, missing = 0, [], []
     recs = [p for d in ("messages", "_data") for p in sorted(store.walk_files(d)) if p.endswith(".json") and not p.startswith("_data/contacts/")]  # newest layout last, so it wins

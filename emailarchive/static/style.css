@@ -4,7 +4,7 @@ header{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:8px 16px;
 header h1{font-size:18px;margin:0}nav{display:flex;flex-wrap:wrap;gap:4px;flex:1}
 nav button{background:none;border:0;color:#cdd6e4;padding:6px 10px;cursor:pointer;border-radius:4px}
 nav button.active{background:#3e5c76;color:#fff}main{padding:16px;max-width:1300px;margin:auto}
-input,textarea,button,.btn{font:inherit;padding:6px 10px;margin:2px;border:1px solid #b9c0cc;border-radius:4px;background:#fff}
+input,textarea,select,button,.btn{font:inherit;padding:6px 10px;margin:2px;border:1px solid #b9c0cc;border-radius:4px;background:#fff}
 button,.btn{cursor:pointer;background:#3e5c76;color:#fff;border-color:#3e5c76;text-decoration:none;display:inline-block}
 button.danger{background:#a4262c;border-color:#a4262c}label{display:block;margin:8px 0}label input,label textarea{display:block;width:100%;max-width:640px}
 .split{display:grid;grid-template-columns:minmax(260px,1fr) 2fr;gap:12px}
@@ -46,4 +46,5 @@ dialog.wide{width:min(1000px,94vw);max-width:94vw}.msgview iframe{width:100%;hei
 #abmode button{background:#fff;color:#1d2433;border-color:#b9c0cc}#abmode button.on{background:#3e5c76;color:#fff;border-color:#3e5c76}
 .tag{display:inline-block;font-size:11px;background:#e3ecf5;color:#1d2d44;border-radius:3px;padding:0 6px}
 .notebox{background:#fff7e0;border:1px solid #e0c36a;padding:8px 12px}
-input,textarea{max-width:100%}
+input,textarea{max-width:100%}#jobbar{width:100%}
+@media(max-width:800px){#sourcetable,#checktable,#filetable{display:block;overflow-x:auto}}

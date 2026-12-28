@@ -108,6 +108,7 @@ document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
 });
 async function loadInfo() {
   const i = await api("/api/info");
+  $("#updatebox").hidden = !i.update_needed;
   $("#ver").textContent = `v${i.version} · ${i.messages} messages`;
   $("#loc").textContent = i.location.connected ? ({home: "Home: ", away: "Away: ", webdav: "VPN: "}[i.location.mode] || "") + i.location.where : "No file location";
   $("#davurl").value = i.webdav.url; $("#davuser").value = i.webdav.username; $("#davpath").value = i.webdav.path; $("#davtls").checked = !i.webdav.verify_tls;
@@ -136,12 +137,12 @@ function attNames(list) {
   return all.length ? box : "";
 }
 async function doSearch() {
-  const p = new URLSearchParams({q: $("#q").value, sender: $("#sender").value, date_from: $("#dfrom").value, date_to: $("#dto").value, attachments: $("#hasatt").checked, attachment_name: $("#attname").value.trim()});
+  const p = new URLSearchParams({q: $("#q").value, sender: $("#sender").value, date_from: $("#dfrom").value, date_to: $("#dto").value, attachments: $("#hasatt").checked, attachment_name: $("#attname").value.trim(), kind: $("#kind").value});
   const d = await api("/api/search?" + p);
   $("#count").textContent = `${d.total} message(s)`;
   const ul = $("#results"); ul.replaceChildren();
   d.results.forEach(m => ul.append(el("li", {onclick: () => openMsg(m.id)},
-    el("div", {textContent: (m.has_attachments ? "📎 " : "") + (m.subject || "(no subject)")}, ...(m.attached_only ? [" ", el("span", {className: "tag", textContent: "attached to another email"})] : [])),
+    el("div", {textContent: (m.has_attachments ? "📎 " : "") + (m.subject || "(no subject)")}, ...(KINDS[m.kind] ? [" ", el("span", {className: "tag", textContent: KINDS[m.kind]})] : []), ...(m.attached_only ? [" ", el("span", {className: "tag", textContent: "attached to another email"})] : [])),
     el("div", {className: "meta", textContent: `${m.sender_name || m.sender_email} · ${m.date.slice(0, 10)} · ${m.folder}`}),
     el("div", {className: "snip", textContent: m.snippet || ""}), attNames(m.attachments))));
 }
@@ -151,6 +152,8 @@ async function openAttachment(path, name) {
   try { await post("/api/attachments/open", {path}); note.textContent = "Opened " + name; setTimeout(() => note.remove(), 2500); }
   catch (x) { note.remove(); alert(x.message); }
 }
+const KINDS = {note: "sticky note", chat: "chat", journal: "journal entry"};
+$("#kind").onchange = () => doSearch().catch(x => alert(x.message));
 const fileLink = (text, fn) => el("a", {href: "#", textContent: text, onclick: e => { e.preventDefault(); fn(); }});
 async function openMsg(id, target) {
   const m = await api("/api/messages/" + id), r = target || $("#reader"); r.replaceChildren();
@@ -159,6 +162,11 @@ async function openMsg(id, target) {
     m.attachments.forEach(a => box.append(el("div", {className: "attrow"}, "📎 ", fileLink(`${a.orig_name} (${fmtSize(a.size)})`, () => openAttachment(a.rel_path, a.orig_name)),
       el("button", {type: "button", textContent: "Open", onclick: () => openAttachment(a.rel_path, a.orig_name)}),
       el("button", {type: "button", textContent: "Save as…", onclick: e => dl(e, "/api/attachments/download?path=" + encodeURIComponent(a.rel_path), a.rel_path.split("/").pop()).catch(x => alert(x.message))}))));
+    r.append(box);
+  }
+  if (m.links.length) {
+    const box = el("div", {className: "attbox"}, el("strong", {textContent: `Files that were kept online (${m.links.length}) - the email only had a link, which may no longer work`}));
+    m.links.forEach(x => box.append(el("div", {className: "attrow"}, "🔗 ", /^https?:\/\//i.test(x.url) ? el("a", {href: x.url, target: "_blank", rel: "noopener noreferrer", title: x.url, textContent: x.name}) : `${x.name} (${x.url})`)));
     r.append(box);
   }
   const linked = (title, list) => {
@@ -213,6 +221,12 @@ function describeJob(j) {
   } else if (j.phase === "removing") {
     pct = j.total ? 100 * j.done / j.total : null;
     lines.push(({files: "Removing files", index: "Updating the search index", addresses: "Updating the address list"}[j.step] || "Working") + (j.total ? `: ${n(j.done)} of ${n(j.total)}` : "..."));
+  } else if (j.phase === "updating") {
+    pct = j.total ? 100 * j.done / j.total : null;
+    const r = j.updated;
+    if (r) lines.push(`${r.stopped ? "Stopped. Update the archive again to continue." : "Finished."} Notes, chats and journal entries: ${n(r.categories)}. Pictures and files added from pasted objects: ${n(r.pictures)}. Signed emails with text added: ${n(r.signed_text)}, files added from signed emails: ${n(r.signed_files)}.`);
+    else if (j.status === "running") lines.push(({categories: "Step 1 of 3: finding notes, chats and journal entries", pictures: "Step 2 of 3: looking at attachments without a file type", signed: "Step 3 of 3: reading signed emails"}[j.step]) + (j.total ? `: ${n(j.done)} of ${n(j.total)}` : "..."));
+    if (j.stop && j.status === "running") lines.push("Stopping...");
   } else if (j.phase === "finishing" && j.status === "running") lines.push("Finishing...");
   else if (j.phase === "counting") lines.push("Step 2 of 3: counting messages...");
   else if (j.phase === "importing" || j.phase === "converting") {
@@ -228,13 +242,13 @@ function describeJob(j) {
     else if (j.phase === "importing" && j.processed < j.expected) lines.push(j.duplicates && !j.added ? "Going past emails that are already in the archive..." : "Working out the time left...");
   }
   if (j.status === "done" && j.result) { pct = 100; lines.push(...describeResult(j.result)); }
-  if (j.status === "stopped") lines.push(`Stopped. ${n(j.result.added)} new emails were saved. Import the same file again to continue.`);
+  if (j.status === "stopped" && j.result) lines.push(`Stopped. ${n(j.result.added)} new emails were saved. Import the same file again to continue.`);
   if (j.status === "error") lines.push("Error: " + j.error);
   return {text: lines.filter(Boolean).join("\n"), pct};
 }
 function describeResult(r) {
   const n = v => Number(v || 0).toLocaleString();
-  return [`Finished. ${n(r.total)} items read.`, `Emails: ${n(r.added)} new, ${n(r.duplicates)} already in the archive, ${n(r.attached_emails)} found attached to other emails.`,
+  return [`Finished. ${n(r.total)} items read.`, `Emails: ${n(r.added)} new, ${n(r.duplicates)} already in the archive, ${n(r.attached_emails)} found attached to other emails.`, r.completed ? `Emails already in the archive that were missing something, now completed: ${n(r.completed)}.` : "",
     `Attachments saved: ${n(r.attachments)}.`, `Contacts: ${n(r.contacts_new)} new, ${n(r.contacts_merged)} added to an existing contact, ${n(r.contacts_same)} already there, ${n(r.contacts_blank)} empty.`,
     `Skipped: ${n(r.skipped)} calendar entries and tasks, ${n(r.feeds)} from news feeds and left-out folders.`, r.damaged ? `Damaged: ${n(r.damaged)}. See the list below for details.` : ""];
 }
@@ -252,6 +266,10 @@ async function runJob(r, onDone) {
     if (["done", "error", "skipped", "stopped"].includes(j.status)) { clearInterval(t); stop.hidden = true; if (!onDone && j.status !== "skipped") bar.hidden = j.status === "error"; loadInfo(); loadSources(); if (onDone) onDone(j); }
   }, 500);
 }
+$("#updatego").onclick = async () => {
+  try { const r = await post("/api/update", {}); document.querySelector('#tabs button[data-tab="import"]').click(); $("#updatebox").hidden = true; runJob(r); }
+  catch (x) { alert(x.message); }
+};
 $("#pathform").onsubmit = async e => { e.preventDefault(); try { runJob(await post("/api/ingest/path", {path: $("#pstpath").value, force: $("#force").checked})); } catch (x) { alert(x.message); } };
 $("#upform").onsubmit = async e => {
   e.preventDefault(); const f = $("#pstfile").files[0]; if (!f) return;
@@ -265,7 +283,7 @@ $("#checkform").onsubmit = async e => {
       const t = $("#checktable");
       t.replaceChildren(el("tr", {}, ...["File", "Size", "Already ingested?"].map(h => el("th", {textContent: h}))));
       (j.files || []).forEach(f => t.append(el("tr", {}, el("td", {textContent: f.name}), el("td", {className: "num", textContent: f.size ? fmtSize(f.size) : ""}),
-        el("td", {textContent: f.error ? "Error: " + f.error : f.already_ingested ? `YES (as ${f.ingested_as}, ${String(f.ingested_at).slice(0, 10)})` : f.import_again ? "Yes, but import again to add contacts and attached emails" : "No, new"}))));
+        el("td", {textContent: f.error ? "Error: " + f.error : f.already_ingested ? `YES (as ${f.ingested_as}, ${String(f.ingested_at).slice(0, 10)})` : f.import_again ? "Yes, by an earlier version. Import it again to add what that version left out" : "No, new"}))));
     });
   } catch (x) { alert(x.message); }
 };

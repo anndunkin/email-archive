@@ -21,7 +21,7 @@ class Config:
             "store_root": str(self.config_dir / "store"),
             "index_path": str(self.config_dir / "index.db"),
             "my_addresses": [],
-            "skip_folders": ["RSS Feeds", "MSNBC News"],  # Outlook folders that are never imported
+            "skip_folders": ["RSS Feeds", "MSNBC News", "System Access"],  # Outlook folders that are never imported
             "remote_link": "",       # UGREENlink ID or address, e.g. https://ug.link/yourid
             "remote_username": "",
             "remote_path": "",
@@ -31,7 +31,11 @@ class Config:
             "webdav_verify_tls": True,       # archive folder on the NAS as seen through the web file manager
         }
         if self.path.exists():
-            self.data.update(json.loads(self.path.read_text(encoding="utf-8")))
+            saved = json.loads(self.path.read_text(encoding="utf-8"))
+            self.data.update(saved)
+            if "skip_folders" in saved and saved.get("skip_list", 1) < 2 and "System Access" not in saved["skip_folders"]:
+                self.data["skip_folders"] = saved["skip_folders"] + ["System Access"]  # new in 1.3.0, added once
+        self.data["skip_list"] = 2
 
     @property
     def store_root(self) -> Path:

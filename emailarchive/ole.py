@@ -1,0 +1,235 @@
+"""Get the picture or file out of an object that was pasted into an email (an OLE object). Such an attachment has no
+usable name and opens in no ordinary program, although it usually holds a plain picture or document."""
+import re
+import struct
+
+SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+_END = 0xFFFFFFFA  # sector numbers from here on are markers, not sectors
+MAX_OUTPUT = 500_000_000
+
+
+def _root_streams(data: bytes) -> dict:
+    """{name: bytes} of the streams directly in the root storage of a compound file."""
+    if data[:8] != SIGNATURE or len(data) < 512:
+        raise ValueError("not a compound file")
+    shift, mini_shift = struct.unpack_from("<HH", data, 30)
+    if shift not in (9, 12) or mini_shift != 6:
+        raise ValueError("unusual sector size")
+    size = 1 << shift
+    first_dir, cutoff, first_mini, n_mini, first_difat, n_difat = struct.unpack_from("<I4xIIIII", data, 48)
+    count = len(data) // size
+
+    def sector(n):
+        start = (n + 1) * size
+        return data[start:start + size]
+
+    fat_sectors = [s for s in struct.unpack_from("<109I", data, 76) if s < _END]
+    seen = set()
+    while first_difat < _END and first_difat not in seen and len(seen) <= n_difat:
+        seen.add(first_difat)
+        part = sector(first_difat)
+        if len(part) < size:
+            break
+        numbers = struct.unpack(f"<{size // 4}I", part)
+        fat_sectors += [s for s in numbers[:-1] if s < _END]
+        first_difat = numbers[-1]
+    fat = []
+    for s in fat_sectors[:count + 1]:
+        part = sector(s)
+        fat += struct.unpack(f"<{len(part) // 4}I", part[:len(part) // 4 * 4])
+
+    def chain(start, table, read, limit):
+        out, used, n = [], set(), start
+        while n < _END and n not in used and n < len(table) and len(used) <= limit:
+            used.add(n)
+            out.append(read(n))
+            n = table[n]
+        return b"".join(out)
+
+    directory = chain(first_dir, fat, sector, count)
+    entries = []
+    for i in range(0, len(directory) - 127, 128):
+        e = directory[i:i + 128]
+        length = struct.unpack_from("<H", e, 64)[0]
+        name = e[:max(0, min(length, 64) - 2)].decode("utf-16-le", "replace")
+        left, right, child = struct.unpack_from("<III", e, 68)
+        start, total = struct.unpack_from("<IQ", e, 116)
+        entries.append((name, e[66], left, right, child, start, total & 0xFFFFFFFF if shift == 9 else total))
+    if not entries or entries[0][1] != 5:
+        raise ValueError("no root folder")
+    mini_data = chain(entries[0][5], fat, sector, count)
+    mini_raw = chain(first_mini, fat, sector, max(n_mini, 1))
+    mini_fat = struct.unpack(f"<{len(mini_raw) // 4}I", mini_raw[:len(mini_raw) // 4 * 4])
+
+    out, todo, visited = {}, [entries[0][4]], set()
+    while todo:
+        n = todo.pop()
+        if n >= len(entries) or n in visited:
+            continue
+        visited.add(n)
+        name, kind, left, right, _, start, total = entries[n]
+        todo += [left, right]
+        if kind != 2 or total > len(data):
+            continue
+        if total < cutoff:
+            raw = chain(start, mini_fat, lambda k: mini_data[k * 64:k * 64 + 64], len(mini_fat))
+        else:
+            raw = chain(start, fat, sector, count)
+        out[name] = raw[:total]
+    return out
+
+
+def dib_to_bmp(dib: bytes) -> bytes:
+    """A picture as Windows keeps it in memory, as a normal .bmp file. Empty when it is not one."""
+    if len(dib) < 40:
+        return b""
+    header = struct.unpack_from("<I", dib)[0]
+    if header not in (40, 52, 56, 108, 124):
+        return b""
+    width, height, planes, bits, compression = struct.unpack_from("<iiHHI", dib, 4)
+    used = struct.unpack_from("<I", dib, 32)[0]
+    if planes != 1 or bits not in (1, 4, 8, 16, 24, 32) or not 0 < width < 100_000 or not 0 < abs(height) < 100_000:
+        return b""
+    colours = (used if 0 < used <= 256 else 1 << bits) * 4 if bits <= 8 else (used * 4 if used <= 256 else 0)
+    masks = 12 if header == 40 and compression == 3 else 0
+    start = 14 + header + masks + colours
+    if start - 14 >= len(dib):
+        return b""
+    return b"BM" + struct.pack("<IHHI", 14 + len(dib), 0, 0, start) + dib
+
+
+def is_bmp(data: bytes) -> bool:
+    return data[:2] == b"BM" and len(data) > 54 and struct.unpack_from("<I", data, 14)[0] in (12, 40, 52, 56, 108, 124) \
+        and struct.unpack_from("<I", data, 10)[0] < len(data)
+
+
+def _metafile(data: bytes, width: int, height: int):
+    """(extension, bytes) of a Windows metafile. One that only wraps a bitmap becomes that bitmap."""
+    if data[:4] == b"\xd7\xcd\xc6\x9a":
+        data = data[22:]
+    if len(data) < 18 or struct.unpack_from("<HH", data) not in ((1, 9), (2, 9)):
+        return None
+    pos, best = 18, b""
+    while pos + 6 <= len(data):
+        words, function = struct.unpack_from("<IH", data, pos)
+        if words < 3 or function == 0:
+            break
+        skip = {0x0F43: 22, 0x0B41: 20, 0x0940: 16}.get(function)  # the three records that draw a bitmap
+        if skip:
+            bmp = dib_to_bmp(data[pos + 6 + skip:pos + words * 2])
+            best = max(best, bmp, key=len)
+        pos += words * 2
+    if len(best) > len(data) // 2:
+        return ".bmp", best
+    w, h = (max(1, min(32767, abs(v))) for v in (width or 1000, height or 1000))
+    head = struct.pack("<IHhhhhHI", 0x9AC6CDD7, 0, 0, 0, w, h, 2540, 0)  # sizes are in 1/100 mm, 2540 to the inch
+    check = 0
+    for word in struct.unpack("<10H", head):
+        check ^= word
+    return ".wmf", head + struct.pack("<H", check) + data
+
+
+def _plain(data: bytes):
+    """(extension, bytes) when data is an ordinary file or picture."""
+    from .filetypes import sniff_extension
+    if is_bmp(data):
+        return ".bmp", data
+    for skip in (0, 4):  # some programs put the header size in front
+        if data[skip + 40:skip + 44] == b" EMF" and data[skip:skip + 4] == b"\x01\x00\x00\x00":
+            return ".emf", data[skip:]
+    if data[:4] == b"\xd7\xcd\xc6\x9a":
+        found = _metafile(data, 0, 0)
+        return found if found and found[0] == ".bmp" else (".wmf", data)
+    ext = sniff_extension(data)
+    if ext:
+        return ext, data
+    bmp = dib_to_bmp(data)
+    return (".bmp", bmp) if bmp else None
+
+
+def _native(data: bytes):
+    """(file name, bytes) from an Ole10Native stream: a bitmap, or a whole file with its name."""
+    if len(data) < 8:
+        return None
+    total = struct.unpack_from("<I", data)[0]
+    body = data[4:4 + total]
+    found = _plain(body)
+    if found:
+        return found
+    try:  # Packager: 2, label, original path, flags, temporary path, size, file
+        if struct.unpack_from("<H", body)[0] != 2:
+            return None
+        end = body.index(b"\0", 2)
+        label = body[2:end].decode("cp1252", "replace")
+        pos = body.index(b"\0", end + 1) + 1 + 4
+        length = struct.unpack_from("<I", body, pos)[0]
+        pos += 4 + length
+        size = struct.unpack_from("<I", body, pos)[0]
+        content = body[pos + 4:pos + 4 + size]
+    except (ValueError, struct.error):
+        return None
+    label = re.split(r"[\\/]", label)[-1].strip()
+    return (label, content) if label and content and len(content) == size else None
+
+
+def _presentation(data: bytes):
+    """(extension, bytes) from the preview picture that an object carries."""
+    try:
+        marker = struct.unpack_from("<I", data)[0]
+        if marker in (0xFFFFFFFF, 0xFFFFFFFE):
+            fmt, pos = struct.unpack_from("<I", data, 4)[0], 8
+        else:
+            return None
+        device = struct.unpack_from("<I", data, pos)[0]
+        pos += max(4, device)
+        width, height, size = struct.unpack_from("<III", data, pos + 16)
+        body = data[pos + 28:pos + 28 + size]
+    except struct.error:
+        return None
+    if fmt == 3:
+        return _metafile(body, width, height)
+    if fmt in (8, 14):
+        return _plain(body)
+    return None
+
+
+def extract(name: str, data: bytes):
+    """(new name, bytes) of the picture or file inside, or None when there is nothing better than the original."""
+    stem = re.sub(r"\.(ole|bin|dat|obj)$", "", name or "", flags=re.I) or "picture"
+    if is_bmp(data):
+        return None if stem.lower().endswith(".bmp") else (stem + ".bmp", data)
+    if data[:8] != SIGNATURE:
+        return None
+    try:
+        streams = _root_streams(data)
+    except (ValueError, struct.error, IndexError):
+        return None
+    if any(s in streams for s in ("WordDocument", "Workbook", "Book", "PowerPoint Document", "__properties_version1.0")):
+        return None  # a document of its own
+    found = None
+    if "Package" in streams:
+        found = _plain(streams["Package"])
+    if not found and "\x01Ole10Native" in streams:
+        found = _native(streams["\x01Ole10Native"])
+    if not found:
+        found = next((x for x in (_plain(v) for k, v in streams.items() if k.upper() == "CONTENTS") if x), None)
+    if not found:
+        pictures = (_presentation(v) for k, v in sorted(streams.items()) if k.startswith("\x02OlePres"))
+        found = next((x for x in pictures if x), None)
+    if not found or len(found[1]) > MAX_OUTPUT:
+        return None
+    label, content = found
+    return (stem + label if label.startswith(".") else label), content
+
+
+def document_extension(data: bytes) -> str:
+    """.doc, .xls or .ppt for a document saved without an extension."""
+    try:
+        streams = _root_streams(data)
+    except (ValueError, struct.error, IndexError):
+        return ""
+    for stream, ext in (("WordDocument", ".doc"), ("Workbook", ".xls"), ("Book", ".xls"), ("PowerPoint Document", ".ppt"),
+                        ("__properties_version1.0", ".msg")):
+        if stream in streams:
+            return ext
+    return ""

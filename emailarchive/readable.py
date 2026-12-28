@@ -5,6 +5,7 @@ import html
 import re
 from urllib.parse import quote
 
+from .kinds import LABELS, kind_of
 from .store import safe_filename
 
 _SPACE = re.compile(r"\s+")
@@ -48,8 +49,10 @@ def _people(rs, kind):
 
 
 def _blank_note(record: dict) -> str:
+    if any((a.get("orig_name") or "").lower().endswith(".p7m") for a in record.get("attachments") or []):
+        return '<p style="color:#6b7280">This email is encrypted. Its text cannot be read without the key that it was sent with.</p>'
     kind = {"calendar": "calendar entry", "tasks": "task", "journal": "journal entry", "contacts": "contact"}.get(
-        (record.get("folder") or "").rsplit("/", 1)[-1].lower(), "email")
+        (record.get("folder") or "").rsplit("/", 1)[-1].lower(), LABELS[kind_of(record.get("message_class", ""))])
     return f'<p style="color:#6b7280">No text was found in this {kind} when it was imported.</p>'
 
 
@@ -90,6 +93,10 @@ def render_page(record: dict, link_prefix=None, links: bool = True) -> str:
     link = lambda x: f'<a href="{e(link_prefix + quote(x["path"]))}">{e(x["name"])}</a>' if link_prefix is not None and x.get("path") else e(x["name"])
     if links and record.get("attached_emails"):  # the app shows its own links
         emb += '<div class="att"><b>Attached emails:</b> ' + " ".join(link(x) for x in record["attached_emails"]) + "</div>"
+    if links and record.get("web_links"):
+        emb += '<div class="att"><b>Files that were kept online:</b> ' + " ".join(
+            f'<a href="{e(x["url"])}" rel="noopener noreferrer">{e(x["name"])}</a>' if re.match(r"(?i)https?://", x["url"])
+            else e(f'{x["name"]} ({x["url"]})') for x in record["web_links"]) + "</div>"
     if links and record.get("attached_to"):
         emb += '<div class="att"><b>Attached to:</b> ' + " ".join(link(x) for x in record["attached_to"]) + "</div>"
     if record.get("embedded_messages"):

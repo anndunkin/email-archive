@@ -6,7 +6,7 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, addressbook, cleanup, contacts, db, files, ingest, readable, search as search_mod, style, ugos, webdav
+from . import __version__, addressbook, cleanup, contacts, db, files, ingest, readable, search as search_mod, style, ugos, update, webdav
 from .backends import BackendError, LocalBackend, ReauthRequired
 from .config import Config
 from .store import Store, StoreError, safe_filename
@@ -110,6 +110,8 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
 
     start_con = db.connect(cfg.index_path)
     ingest.mark_interrupted(start_con)
+    if not start_con.execute("SELECT 1 FROM messages LIMIT 1").fetchone():
+        update.mark_done(start_con)  # a new archive has nothing to bring up to date
     start_con.close()
     shutil.rmtree(open_folder(), ignore_errors=True)  # copies made to open attachments last time
     if on_nas:
@@ -151,7 +153,7 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
         c = lambda t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]  # nosec B608 - fixed table names
         return {"version": __version__, "messages": c("messages"), "attachments": c("attachments"),
                 "addresses": c("addresses"), "contacts": c("contacts"), "skip_folders": cfg.data["skip_folders"], "postal": c("postal"), "store_root": str(cfg.store_root),
-                "index_path": str(cfg.index_path), "index_notice": _notice(), "my_addresses": cfg.my_addresses, "auth_required": bool(token),
+                "index_path": str(cfg.index_path), "index_notice": _notice(), "update_needed": update.is_needed(con), "my_addresses": cfg.my_addresses, "auth_required": bool(token),
                 "location": {"connected": state["store"] is not None, "mode": state["mode"], "setup_needed": setup_needed(),
                              "where": state["backend"].describe() if state["backend"] else ""},
                 "remote": {"link": cfg.data.get("remote_link", ""), "username": cfg.data.get("remote_username", ""),
@@ -283,8 +285,8 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
 
     def start(pst_path, cleanup=None, force=False, display_name=None):
         store = get_store()
-        if any(j.get("phase") == "removing" for j in jobs.values() if j["status"] == "running"):
-            raise HTTPException(409, "Emails are being removed. Try again when that is finished.")
+        if any(j.get("phase") in ("removing", "updating") for j in jobs.values() if j["status"] == "running"):
+            raise HTTPException(409, "The archive is being updated. Try again when that is finished.")
         job_id = secrets.token_hex(6)
         jobs[job_id] = {"status": "queued", "phase": "queued", "processed": 0, "started": time.time(),
                         "file": display_name or Path(pst_path).name}
@@ -334,6 +336,29 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
                     note("addresses", 0, 0)
                     cleanup.rebuild_addresses(con, note)
                 jobs[job_id].update(status="done", removed=removed)
+            except Exception as exc:
+                traceback.print_exc()
+                jobs[job_id].update(status="error", error=str(exc))
+            finally:
+                con.close()
+        threading.Thread(target=run, daemon=True).start()
+        return {"job": job_id}
+
+    @app.post("/api/update")
+    def update_run():
+        """Add categories, normal files for pasted pictures and the text of signed emails to what is already saved."""
+        if _busy():
+            raise HTTPException(409, "An import is running. Try again when it is finished.")
+        store = get_store()
+        job_id = secrets.token_hex(6)
+        jobs[job_id] = {"status": "running", "phase": "updating", "started": time.time(), "done": 0, "total": 0, "step": "categories"}
+
+        def run():
+            con = db.connect(cfg.index_path)
+            try:
+                res = update.run(con, store, lambda step, done, total: jobs[job_id].update(step=step, done=done, total=total),
+                                 lambda: jobs[job_id].get("stop", False))
+                jobs[job_id].update(status="stopped" if res["stopped"] else "done", updated=res)
             except Exception as exc:
                 traceback.print_exc()
                 jobs[job_id].update(status="error", error=str(exc))
@@ -392,8 +417,8 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
     # ---- search / read ------------------------------------------------------------------
     @app.get("/api/search")
     def search(q: str = "", sender: str = "", date_from: str = "", date_to: str = "", attachments: bool = False,
-               attachment_name: str = "", limit: int = 50, offset: int = 0, con=Depends(get_con)):
-        return search_mod.search(con, q, sender, date_from, date_to, attachments, limit, offset, attachment_name)
+               attachment_name: str = "", kind: str = "", limit: int = 50, offset: int = 0, con=Depends(get_con)):
+        return search_mod.search(con, q, sender, date_from, date_to, attachments, limit, offset, attachment_name, kind)
 
     @app.get("/api/messages/{msg_id}")
     def message(msg_id: str, con=Depends(get_con)):
@@ -405,6 +430,7 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
         att = [dict(r) for r in con.execute("SELECT orig_name, rel_path, size, sha256 FROM attachments WHERE msg_id=?", (msg_id,))]
         return {k: row[k] for k in ("id", "message_id", "subject", "sender_name", "sender_email", "date", "folder", "body", "readable_path")} | \
                {"recipients": rec, "attachments": att, "attached_only": bool(row["attached_only"]),
+                "links": [dict(r) for r in con.execute("SELECT name, url FROM web_links WHERE msg_id=? ORDER BY pos", (msg_id,))],
                 "attached_emails": [dict(r) for r in con.execute(
                     "SELECT m.id, a.name, m.subject, m.date FROM attached_emails a JOIN messages m ON m.id=a.child_id WHERE a.parent_id=? ORDER BY a.pos", (msg_id,))],
                 "attached_to": [dict(r) for r in con.execute(

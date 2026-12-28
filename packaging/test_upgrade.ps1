@@ -27,7 +27,11 @@ function Start-App($version) {
   $p
 }
 function Get-Archive {
-  $s = foreach ($q in "search?limit=200", "contacts", "addresses", "sources") { Invoke-RestMethod "$url/api/$q" -Headers $h | ConvertTo-Json -Depth 10 -Compress }
+  $s = foreach ($q in "search?limit=200", "contacts", "addresses", "sources") {
+    $r = Invoke-RestMethod "$url/api/$q" -Headers $h
+    foreach ($x in @($r.results)) { if ($x) { $x.PSObject.Properties.Remove("kind") } }  # new in 1.3.0
+    $r | ConvertTo-Json -Depth 10 -Compress
+  }
   $f = Get-ChildItem "$data\store" -Recurse -File | Sort-Object FullName | ForEach-Object { "$($_.FullName) $((Get-FileHash $_.FullName).Hash)" }
   if (-not $f) { throw "no archive files were saved" }
   ($s + $f) -join "`n"
@@ -52,6 +56,12 @@ $expected = python -c "import sys; print('python%d%d.dll' % sys.version_info[:2]
 if ($dlls.Count -ne 1 -or $dlls[0].Name -ne $expected) { throw "expected only $expected after the upgrade, found: $($dlls.Name -join ', ')" }
 $p = Start-App $v
 if ((Get-Archive) -ne $before) { throw "the archive changed during the upgrade" }
+if (-not (Invoke-RestMethod "$url/api/info" -Headers $h).update_needed) { throw "the archive update was not offered" }
+$job = (Invoke-RestMethod -Method Post "$url/api/update" -Headers $h).job
+for ($i = 0; $i -lt 60; $i++) { Start-Sleep 1; $j = Invoke-RestMethod "$url/api/jobs/$job" -Headers $h; if ($j.status -ne "running") { break } }
+if ($j.status -ne "done") { throw "the archive update failed: $($j.error)" }
+if ((Invoke-RestMethod "$url/api/info" -Headers $h).update_needed) { throw "the archive update is still offered" }
+if (@((Invoke-RestMethod "$url/api/search?limit=200" -Headers $h).results).Count -ne $info.messages) { throw "emails were lost" }
 Stop-Process $p -Force; Start-Sleep 2
 Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait
 Start-Sleep 3

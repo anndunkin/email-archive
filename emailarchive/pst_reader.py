@@ -9,6 +9,7 @@ from typing import Iterator, List, Optional
 
 import pypff
 
+from . import ole, signed
 from .filetypes import with_extension
 from .htmltext import html_to_text
 from .outlook_contacts import is_contact, read_contact
@@ -22,6 +23,7 @@ class RawAttachment:
     content_id: str = ""  # for inline images referenced as cid: in the HTML body
     embedded: bool = False  # an attached email or other Outlook item, not a file
     message: Optional["RawMessage"] = None  # that item, when it could be read
+    link: str = ""  # address of a file that was kept online (OneDrive, SharePoint): only the link was in the email
 
 
 @dataclass
@@ -49,9 +51,10 @@ class RawMessage:
 
     @property
     def is_left_out(self) -> bool:
-        """A calendar entry or task with nothing attached. Meeting invitations (IPM.Schedule.*) and task requests
+        """Outlook's own free/busy data, or a calendar entry or task with nothing attached. Meeting invitations (IPM.Schedule.*) and task requests
         (IPM.TaskRequest*) are emails, so they are kept."""
-        return is_calendar_or_task(self.message_class) and not self.attachments
+        return (self.message_class.upper() + ".").startswith("IPM.MICROSOFT.SCHEDULEDATA.") or \
+            is_calendar_or_task(self.message_class) and not self.attachments
 
 
 def _u16(b) -> str:
@@ -147,7 +150,7 @@ def _attachments(m, calendar: bool = False, folder: str = "", depth: int = 0, pr
             entries = {}
             if a.number_of_record_sets:
                 for e in a.get_record_set(0).entries:
-                    if e.entry_type in (0x3705, 0x3707, 0x3704, 0x3001, 0x3712, 0x7FFE, 0x7FFD):
+                    if e.entry_type in (0x3705, 0x3707, 0x3704, 0x3001, 0x3712, 0x7FFE, 0x7FFD, 0x370D):
                         entries.setdefault(e.entry_type, e.data)
         except Exception as exc:
             problems.append(f"attachment {i + 1}: {exc}")
@@ -174,6 +177,11 @@ def _attachments(m, calendar: bool = False, folder: str = "", depth: int = 0, pr
             out.append(RawAttachment(name or (inner and inner.subject) or title or f"attachment_{i + 1}", b"", embedded=True, message=inner))
             continue
         name = name or f"attachment_{i + 1}"
+        link = entries.get(0x370D) or b""
+        link = (_u16(link) if b"\x00" in link else _text(link)).strip()
+        if method == 7 and link:
+            out.append(RawAttachment(name, b"", link=link))
+            continue
         try:
             size = a.size or 0
             data = (a.read_buffer(size) if size else b"") or b""
@@ -181,7 +189,21 @@ def _attachments(m, calendar: bool = False, folder: str = "", depth: int = 0, pr
             problems.append(f"attachment {name}: {exc}")
             continue
         out.append(RawAttachment(with_extension(name, data), data, content_id=cid.strip()))
+        inside = ole.extract(name, data) if out[-1].data[:8] == ole.SIGNATURE and (method == 6 or out[-1].name == name) else None
+        if inside:  # a pasted picture or document: the original stays, next to a file that opens normally
+            out.append(RawAttachment(*inside))
     return out
+
+
+def _voice_note(m, subject: str) -> list:
+    """The sound of an Outlook voice note is a property of the item, not an attachment."""
+    for i in range(m.number_of_record_sets):
+        for e in m.get_record_set(i).entries:
+            data = e.data or b""
+            start = data.find(b"RIFF", 0, 64)
+            if start >= 0 and data[start + 8:start + 12] == b"WAVE":
+                return [RawAttachment((subject.strip() or "Voice note") + ".wav", data[start:])]
+    return []
 
 
 def _convert(m, folder: str, depth: int = 0) -> RawMessage:
@@ -240,10 +262,21 @@ def _convert(m, folder: str, depth: int = 0) -> RawMessage:
                 recs.append((kind, n, a.lower()))
     contact = get("contact details", lambda: read_contact(m, cls, body)) if is_contact(cls) else None
     atts = get("attachments", lambda: _attachments(m, cls.upper().startswith("IPM.APPOINTMENT"), folder, depth, problems), [])
+    if cls.upper().startswith("IPM.VOICE") and not any(a.data for a in atts):
+        atts += get("voice note", lambda: _voice_note(m, subject), [])
+    html_text = _text(raw_html)
+    for a in [a for a in atts if signed.is_signed_file(a.name)]:
+        content = signed.read(a.data)
+        if content is None:
+            continue
+        if not body.strip():
+            body, fmt = (content.text, "plain") if content.text.strip() else (html_to_text(content.html), "html")
+            html_text = html_text or content.html
+        atts += [RawAttachment(with_extension(n, d), d, content_id=c) for n, d, c in content.files if not any(d == x.data for x in atts)]
     return RawMessage(folder=folder, subject=subject, sender_name=s_name,
                       sender_email=s_email.lower(), date=date,
                       message_id=message_id, recipients=recs,
-                      body=body, body_format=fmt, body_html=_text(raw_html), body_rtf=rtf_src, message_class=cls,
+                      body=body, body_format=fmt, body_html=html_text, body_rtf=rtf_src, message_class=cls,
                       attachments=atts, contact=contact, problems=problems)
 
 

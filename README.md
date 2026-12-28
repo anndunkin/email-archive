@@ -2,7 +2,7 @@
 
 Searchable archive for old email held in `.pst` files. Python (FastAPI + SQLite FTS5) with a browser UI. Runs as a Windows desktop app or as a Docker service on a NAS. No PHP.
 
-**Current release: v1.2.1**
+**Current release: v1.3.0**
 
 ## How it stores data
 - Search index (`index.db`) and settings live locally (`%APPDATA%\EmailArchive`) for speed.
@@ -19,6 +19,9 @@ Searchable archive for old email held in `.pst` files. Python (FastAPI + SQLite 
 - Emails attached to other emails are saved in full, at any depth, and can be searched. One that is also filed on its own is stored once.
 - News feeds are never imported. Settings holds a list of Outlook folders to leave out (RSS Feeds and MSNBC News to start with) and a button that removes what is already in the archive from them, after confirmation.
 - Damaged items keep whatever can be read, and are listed for each file on the Import tab.
+- Categories for emails, sticky notes, chats and journal entries. Pasted pictures and documents are saved as normal files next to the original object, signed emails are readable, voice notes are saved as WAV, and links to files kept online are listed.
+- When another copy of an email has something the saved one lacks (a file, an attached email, a link, more text), it is added to the saved email.
+- After upgrading from before 1.3.0, use Update archive once to apply the above to what is already saved.
 - Files imported before 1.2.0 show "import again". Importing them once more adds contact details and attached emails; emails are not duplicated.
 - Calendar entries and tasks are skipped, unless something is attached to them. Meeting invitations and task requests received as email are kept. To remove those imported before 1.0.0, see `tools/remove_calendar_and_tasks.py`.
 - Attachments are saved with their original names in one folder; name clashes with different content become `name (2).ext`.
@@ -44,7 +47,7 @@ NAS / Docker: `EMAILARCHIVE_TOKEN=<long random value> docker compose up -d` (edi
 ## Security
 Binds to localhost by default; bearer-token auth for network use; mutating requests need a custom header (CSRF); strict CSP, no inline script; all store paths validated against traversal; parameterized SQL and sanitized FTS queries; CSV formula-injection neutralized; destructive actions need confirmation. CI runs tests, `bandit` and `pip-audit`.
 
-## Home and away NAS access (v1.2.1)
+## Home and away NAS access (v1.3.0)
 Settings hold two locations. Home is a folder, drive or SMB path. Away is your UGREENlink address
 (for example `https://ug.link/yourid`), the NAS username, and the folder on the NAS. At startup the app
 connects to the home location by itself, and asks how to connect only if it cannot be reached. Until a home location is
@@ -69,7 +72,7 @@ use a browser tab instead (this is also the automatic fallback if the window can
 Download `EmailArchiveSetup-<version>.exe` from the Releases page and run it (no administrator rights needed).
 Uninstalling keeps your index and settings.
 
-## Known limits (v1.2.1)
+## Known limits (v1.3.0)
 - Mailing-address detection is US-format only. Addresses in bodies are exported as separate entries, not attached to a person.
 - Password-protected PSTs, multi-location storage, EML/MBOX export and moving the whole archive root are not included yet.
 - RTF formatting is converted to text, not rendered.

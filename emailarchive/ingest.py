@@ -1,17 +1,23 @@
 import datetime as dt
 import hashlib
 import json
+import re
 import time
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import contacts, extract, htmlclean, readable
+from . import contacts, db, extract, htmlclean, readable
+from .kinds import kind_of
 from .outlook_contacts import is_contact
 from .pst_reader import RawMessage, count_messages, read_pst
-from .store import Store, StoreError
+from .store import Store, StoreError, sha256_bytes
 
-READER = 2  # what an import captures: 2 = 1.2.0, full contact details and attached emails
+# What an import captures: 2 = 1.2.0, full contact details and attached emails; 3 = 1.3.0, pictures from pasted objects,
+# signed emails, voice notes, links to online files, and parts that another copy of an email lacks.
+READER = 3
+FULL_CONTACTS = 2
+_IMAGE = re.compile(r"\.(png|jpe?g|gif|bmp|emf|wmf|tiff?)$", re.I)
 
 
 def message_key(m: RawMessage) -> str:
@@ -44,8 +50,8 @@ def file_sha256(path, progress=None) -> str:
 
 
 def find_source(con, sha256: str):
-    """Return the completed import (as a dict) of a file with this content hash, if any. An import by a version that did
-    not save contact details and attached emails does not count: importing the file again adds them."""
+    """Return the completed import (as a dict) of a file with this content hash, if any. An import by an earlier version
+    that saved less does not count: importing the file again adds what is missing."""
     r = con.execute("SELECT * FROM sources WHERE sha256=? AND status='complete' AND reader>=? ORDER BY id LIMIT 1", (sha256, READER)).fetchone()
     return dict(r) if r else None
 
@@ -89,8 +95,27 @@ class GroupWriter:
 
 def mark_interrupted(con):
     """At startup nothing is importing, so an import still listed as running was cut off."""
+    db.begin(con)
     con.execute("UPDATE sources SET status='interrupted' WHERE status='running'")
-    con.commit()
+    db.wait(con.commit)
+
+
+def _words(text: str) -> list:
+    return re.findall(r"\w+", (text or "").lower())
+
+
+def _topic(subject: str) -> str:
+    """Subject without RE:, FW:, a [list name] and the like, and without differences in case, spaces and punctuation."""
+    return " ".join(_words(re.sub(r"(?i)^(\s*((re|fwd?|copy|accepted|declined|tentative|updated|canceled|cancelled)\s*:|\[[^\[\]]*\]))+", "",
+                                  subject or "")))
+
+
+def is_fuller(new: str, old: str) -> bool:
+    """True when new has all of old and clearly more. Two copies that merely differ are left as they are."""
+    a, b = _words(new), _words(old)
+    if not b:
+        return bool(a)
+    return len(a) >= len(b) + 5 and sum((Counter(a) & Counter(b)).values()) >= 0.95 * len(b)
 
 
 class Importer:
@@ -106,6 +131,9 @@ class Importer:
         self.outdated = set()  # contacts and feed items that earlier versions saved as if they were emails
         self.committed = self.attachments = self.attached_emails = 0
         self.damaged, self.damaged_list = 0, []
+        self.new_text = set()  # emails in updated whose text changed
+        self.busy = set()  # emails being completed right now
+        self.search_rows = None  # {id: row of the search table}, read when first needed
 
     def note_damage(self, m, problems):
         self.damaged += 1
@@ -116,7 +144,16 @@ class Importer:
         """The usual id. Something with nothing to tell it apart gets one from its position in the file."""
         if m.place:
             return hashlib.sha256(f"damaged:{self.digest}:{m.place}".encode("utf-8", "replace")).hexdigest()[:32]
-        return msg_id_for(m)
+        return self.distinct(m, msg_id_for(m))
+
+    def distinct(self, m, mid: str) -> str:
+        """mid, or another id when mid belongs to an email with a different subject: every meeting of a series has the same
+        message id, but each can have its own agenda and files."""
+        rec = next((x for x in [g[0] for g in self.group] + self.updated if x["id"] == mid), None) if mid in self.pages else None
+        row = rec or self.con.execute("SELECT subject FROM messages WHERE id=?", (mid,)).fetchone()
+        if row is None or _topic(row["subject"]) == _topic(m.subject):
+            return mid
+        return hashlib.sha256(f"other:{mid}:{_topic(m.subject)}".encode("utf-8", "replace")).hexdigest()[:32]
 
     def page_of(self, mid: str):
         """Page of a saved email, or None when it is not in the archive yet."""
@@ -125,18 +162,28 @@ class Importer:
         r = self.con.execute("SELECT readable_path FROM messages WHERE id=?", (mid,)).fetchone()
         return (r[0] or "") if r else None
 
-    def save_files(self, m) -> list:
+    def save_files(self, atts) -> list:
         out = []
-        for a in m.attachments:
-            if not a.embedded:
+        for a in atts:
+            if not a.embedded and not a.link:
                 rel, h = self.store.write_attachment(a.name, a.data, self.saved, self.writer.put, self.names)
                 out.append({"orig_name": a.name, "rel_path": rel, "size": len(a.data), "sha256": h})
         self.attachments += len(out)
         return out
 
-    def save_attached(self, m, parent: dict) -> tuple:
-        """Save the emails attached to m as emails of their own. Returns (links to them, names of unreadable ones)."""
-        links, unreadable = [], []
+    def attached_id(self, inner, parent_id: str, n: int) -> str:
+        mid = msg_id_for(inner)
+        if mid == parent_id or not (inner.message_id or (inner.date and (inner.subject or inner.body))):
+            return hashlib.sha256(f"attached:{parent_id}:{n}".encode()).hexdigest()[:32]
+        return self.distinct(inner, mid)
+
+    def save_attached(self, m, parent: dict, known=()) -> tuple:
+        """Save the emails attached to m as emails of their own. Returns (links to them, names of unreadable ones).
+        known: links the parent already has; an email with the same subject and date is not linked twice."""
+        wrong = {msg_id_for(a.message) for a in m.attachments if a.message is not None}  # linked before ids were told apart
+        wrong -= {self.attached_id(a.message, parent["id"], n) for n, a in enumerate(m.attachments) if a.message is not None}
+        links, unreadable = [x for x in known if x["id"] not in wrong], []
+        seen = self._children(x["id"] for x in links)
         for n, a in enumerate(m.attachments):
             if not a.embedded:
                 continue
@@ -144,23 +191,35 @@ class Importer:
             if inner is None:
                 unreadable.append(a.name)
                 continue
-            mid = msg_id_for(inner)
-            if mid == parent["id"] or not (inner.message_id or (inner.date and (inner.subject or inner.body))):
-                mid = hashlib.sha256(f"attached:{parent['id']}:{n}".encode()).hexdigest()[:32]
+            mid = self.attached_id(inner, parent["id"], n)
+            if (inner.subject, inner.date) in seen:
+                continue
             page = self.page_of(mid)
             if page is None:
                 page = self.save_email(inner, mid, parent)
                 self.attached_emails += 1
+            elif inner.contact is None:
+                self.complete_existing(inner, mid, nested=True)
             if inner.contact and inner.contact["fields"]:
                 self.book.add(dict(inner.contact), self.file_name, m.folder)
             if not any(x["id"] == mid for x in links):
                 links.append({"id": mid, "name": a.name or inner.subject or "(no subject)", "path": page})
         return links, unreadable
 
+    def _children(self, ids) -> set:
+        """(subject, date) of saved emails."""
+        found = (self.con.execute("SELECT subject, date FROM messages WHERE id=?", (i,)).fetchone() for i in list(ids))
+        return {(r[0], r[1]) for r in found if r}
+
+    @staticmethod
+    def clean_html(markup, atts) -> str:
+        if not markup.strip():
+            return ""
+        return htmlclean.sanitize(markup, htmlclean.cid_map((a.content_id, a.name, a.data) for a in atts if not a.embedded and not a.link))
+
     def save_email(self, m, mid: str, parent: dict = None) -> str:
-        files = self.save_files(m)
-        body_html = htmlclean.sanitize(m.body_html, htmlclean.cid_map(
-            (a.content_id, a.name, a.data) for a in m.attachments if not a.embedded)) if m.body_html.strip() else ""
+        files = self.save_files(m.attachments)
+        body_html = self.clean_html(m.body_html, m.attachments)
         body = m.body
         if parent and m.contact:
             body = contacts.as_text(m.contact)
@@ -169,6 +228,9 @@ class Importer:
                   "body_format": m.body_format, **({"body_html": body_html} if body_html else {}), **({"body_rtf": m.body_rtf} if m.body_rtf else {}),
                   "recipients": [{"kind": k, "name": n, "email": e} for k, n, e in m.recipients],
                   "attachments": files, "is_mine": int(m.sender_email in self.mine) if m.sender_email else 0, "source": self.file_name}
+        links = _web_links(m)
+        if links:
+            record["web_links"] = links
         if m.problems:
             record["problems"] = m.problems
         if parent:
@@ -182,32 +244,117 @@ class Importer:
         self.group.append((record, *self.store.write_message(record, self.writer.put)))
         return page
 
-    def complete_existing(self, m, mid: str):
-        """An email that is already in the archive: add what an earlier version left out, or note that an email known
-        only as an attachment also exists on its own."""
-        row = self.con.execute("SELECT rel_path, attached_only FROM messages WHERE id=?", (mid,)).fetchone()
-        inner = [a for a in m.attachments if a.embedded and a.message is not None]
-        have = self.con.execute("SELECT COUNT(*) FROM attached_emails WHERE parent_id=?", (mid,)).fetchone()[0]
-        add_links = bool(inner) and not have
-        if not add_links and not row["attached_only"]:
-            return
-        record = json.loads(self.store.read(row["rel_path"]).decode("utf-8"))
-        if row["attached_only"]:
+    def _saved(self, mid: str) -> dict:
+        """What the archive has of an email, including one that is waiting to be saved with this group."""
+        rec = next((r for r in [g[0] for g in self.group] + self.updated if r["id"] == mid), None)
+        if rec:
+            return {"files": {a["sha256"] for a in rec["attachments"]}, "names": {a["orig_name"].lower() for a in rec["attachments"]},
+                    "links": {x["url"] for x in rec.get("web_links", [])}, "children": {x["id"] for x in rec.get("attached_emails", [])},
+                    "body": rec["body"], "html": bool(rec.get("body_html")), "attached_only": bool(rec.get("attached_only"))}
+        row = self.con.execute("SELECT body, length(body_html) AS html, attached_only FROM messages WHERE id=?", (mid,)).fetchone()
+        files = self.con.execute("SELECT sha256, orig_name FROM attachments WHERE msg_id=?", (mid,)).fetchall()
+        return {"files": {r[0] for r in files}, "names": {(r[1] or "").lower() for r in files},
+                "links": {r[0] for r in self.con.execute("SELECT url FROM web_links WHERE msg_id=?", (mid,))},
+                "children": {r[0] for r in self.con.execute("SELECT child_id FROM attached_emails WHERE parent_id=?", (mid,))},
+                "body": row["body"] or "", "html": bool(row["html"]), "attached_only": bool(row["attached_only"])}
+
+    def gaps(self, m, mid: str, nested: bool = False) -> dict:
+        """What this copy of an email has that the saved one lacks. Several emails can share one id (Outlook does this when an
+        item is forwarded or edited), and an earlier copy may have been damaged. A picture with a name that is already there
+        is the same picture in another quality, so it is not added."""
+        have, out = self._saved(mid), {}
+        out["files"] = [a for a in m.attachments if a.data and not a.embedded and not a.link and sha256_bytes(a.data) not in have["files"]
+                        and not (a.name.lower() in have["names"] and _IMAGE.search(a.name))]
+        out["links"] = [x for x in _web_links(m) if x["url"] not in have["links"]]
+        inner = [(self.attached_id(a.message, mid, n), a.message) for n, a in enumerate(m.attachments) if a.embedded and a.message is not None]
+        inner = [x for x in inner if x[0] not in have["children"]]
+        if inner:
+            seen = self._children(have["children"])
+            out["attached"] = [x for x in inner if (x[1].subject, x[1].date) not in seen]
+        if is_fuller(m.body, have["body"]):
+            out["text"] = (m.body, m.body_html, m.body_format)
+        elif not have["html"] and m.body_html.strip() and _words(m.body) == _words(have["body"]):
+            out["text"] = (have["body"], m.body_html, None)
+        if have["attached_only"] and not nested:
+            out["folder"] = m.folder
+        return {k: v for k, v in out.items() if v or k == "folder"}
+
+    def complete_existing(self, m, mid: str, nested: bool = False) -> bool:
+        """An email that is already in the archive: add what the saved copy lacks, and note when an email known only as an
+        attachment also exists on its own."""
+        if mid in self.busy:  # an email that is attached to itself
+            return False
+        self.busy.add(mid)
+        try:
+            changed = self._complete_attached(m, mid)
+            found = self.gaps(m, mid, nested)
+            if found and mid in self.pages:  # saved a moment ago: finish that first, then look again
+                self.commit()
+                found = self.gaps(m, mid, nested)
+            return bool(found) and self.amend(mid, m, **found) and set(found) != {"folder"} or changed
+        finally:
+            self.busy.discard(mid)
+
+    def _complete_attached(self, m, mid: str) -> bool:
+        """Complete the emails attached to m that are in the archive already."""
+        changed = False
+        for n, a in enumerate(m.attachments):
+            if a.embedded and a.message is not None and a.message.contact is None:
+                inner = self.attached_id(a.message, mid, n)
+                if self.page_of(inner) is not None:
+                    changed |= self.complete_existing(a.message, inner, nested=True)
+        return changed
+
+    def amend(self, mid: str, m=None, files=(), links=(), attached=(), text=None, folder=None) -> bool:
+        """Add to an email that is already saved: its record, its page and (with commit) the index."""
+        if mid in self.pages:
+            self.commit()
+        row = self.con.execute("SELECT rel_path FROM messages WHERE id=?", (mid,)).fetchone()
+        try:
+            record = json.loads(self.store.read(row["rel_path"]).decode("utf-8")) if row else None
+        except FileNotFoundError:  # reported by Verify
+            record = None
+        if record is None:
+            return False
+        before = json.dumps(record, sort_keys=True)
+        have = {a["sha256"] for a in record["attachments"]}
+        record["attachments"] += self.save_files([a for a in files if sha256_bytes(a.data) not in have])
+        if links:
+            record["web_links"] = record.get("web_links", []) + list(links)
+        if text:
+            body, markup, fmt = (*text, None)[:3]
+            if _words(body) != _words(record["body"]):
+                self.new_text.add(mid)
+            record["body"] = body
+            if fmt:
+                record["body_format"] = fmt
+                record.pop("body_rtf", None)
+            if markup.strip():
+                record["body_html"] = self.clean_html(markup, m.attachments if m else files)
+        if folder is not None:
             record.pop("attached_only", None)
-            record["folder"] = m.folder
-        if add_links:
-            links, unreadable = self.save_attached(m, {"id": mid, "subject": record["subject"], "path": readable.readable_path(record)})
-            record["attached_emails"] = links
+            record["folder"] = folder
+        if attached:
+            parent = {"id": mid, "subject": record["subject"], "path": readable.readable_path(record)}
+            record["attached_emails"], unreadable = self.save_attached(m, parent, record.get("attached_emails", []))
             record.pop("embedded_messages", None)
             if unreadable:
                 record["embedded_messages"] = unreadable
+        if m is not None and (links or text) and record.get("problems"):
+            record.pop("problems")
+            if m.problems:
+                record["problems"] = m.problems
+        if json.dumps(record, sort_keys=True) == before:
+            self.new_text.discard(mid)
+            return False
         self.store.write_message(record, self.writer.put)
         self.updated.append(record)
         self.pages[mid] = readable.readable_path(record)
+        return True
 
     def save_contact(self, m) -> str:
         """Returns new, merged, same or blank."""
-        files = self.save_files(m)
+        files = self.save_files(m.attachments)
         if not m.contact["fields"] and not files:
             return "blank"
         c = dict(m.contact)
@@ -226,18 +373,23 @@ class Importer:
         """Files first; the index only when all of them are on the store."""
         self.book.write(self.writer.put)
         self.writer.wait()
+        if self.new_text and self.search_rows is None:  # finding one entry reads the whole search table, so all are read once
+            self.search_rows = {r[1]: r[0] for r in self.con.execute("SELECT rowid, msg_id FROM msg_fts")}
+        db.begin(self.con)
         for rec, jrel, trel in self.group:
-            index_record(self.con, rec, jrel, self.source_id, trel)
+            row = index_record(self.con, rec, jrel, self.source_id, trel)
+            if self.search_rows is not None:
+                self.search_rows[rec["id"]] = row
         for rec in self.updated:
-            self.con.execute("UPDATE messages SET folder=?, attached_only=?, has_attachments=? WHERE id=?",
-                             (rec["folder"], int(bool(rec.get("attached_only"))), _has_attachments(rec), rec["id"]))
-            index_links(self.con, rec)
+            update_record(self.con, rec)
+            if rec["id"] in self.new_text:
+                self.search_rows[rec["id"]] = update_text(self.con, rec, self.search_rows.get(rec["id"]))
         unused = self.book.commit()
-        self.con.commit()
+        db.wait(self.con.commit)
         for rel in unused:
             self.store.delete_if_there(rel)
         self.committed += len(self.group)
-        self.group, self.updated, self.pages = [], [], {}
+        self.group, self.updated, self.pages, self.new_text = [], [], {}, set()
 
 
 def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, force=False, display_name=None,
@@ -261,12 +413,13 @@ def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, forc
         expected = count_messages(str(p))
     except Exception:  # a damaged folder tree: carry on without a total
         expected = 0
-    n = {k: 0 for k in ("total", "added", "duplicates", "skipped", "feeds", "contacts_new", "contacts_merged", "contacts_same", "contacts_blank")}
+    n = {k: 0 for k in ("total", "added", "duplicates", "completed", "skipped", "feeds", "contacts_new", "contacts_merged", "contacts_same", "contacts_blank")}
     now = dt.datetime.now().isoformat(timespec="seconds")
+    db.begin(con)
     cur = con.execute("INSERT INTO sources(path, name, size, sha256, status, imported_at, total, added, duplicates, reader) "
                       "VALUES (?,?,?,?,?,?,0,0,0,?)", (str(p), display_name or p.name, size, digest, "running", now, READER))
     source_id = cur.lastrowid
-    con.commit()
+    db.wait(con.commit)
     run = Importer(con, store, source_id, display_name or p.name, digest, {a.lower() for a in my_addresses})
     began, stopped = None, False
     pace = deque(maxlen=30)  # (seconds, messages) of recent groups: skipped messages would distort the time left
@@ -283,9 +436,10 @@ def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, forc
 
     def finish(status, added):
         found = n["contacts_new"] + n["contacts_merged"] + n["contacts_same"]
+        db.begin(con)
         con.execute("UPDATE sources SET status=?, total=?, added=?, duplicates=?, contacts=?, damaged=?, damaged_list=? WHERE id=?",
                     (status, n["total"], added, n["duplicates"], found, run.damaged, json.dumps(run.damaged_list, ensure_ascii=False), source_id))
-        con.commit()
+        db.wait(con.commit)
 
     try:
         for m in read_pst(str(p), skip_folders) if skip_folders else read_pst(str(p)):
@@ -306,13 +460,9 @@ def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, forc
                     run.outdated.add(msg_id_for(m))
             else:
                 mid = run.id_of(m)
-                if mid in run.pages and any(r[0]["id"] == mid and r[0].get("attached_only") for r in run.group):
-                    commit()  # so far known only as an attachment
-                if mid in run.pages:
+                if mid in run.pages or in_index(mid):
                     n["duplicates"] += 1
-                elif in_index(mid):
-                    n["duplicates"] += 1
-                    run.complete_existing(m, mid)
+                    n["completed"] += run.complete_existing(m, mid)
                 else:
                     run.save_email(m, mid)
                     n["added"] += 1
@@ -361,12 +511,21 @@ def remove_outdated(con, store: Store, ids):
     cleanup.remove_messages(con, store, sure)
 
 
+def _is_replaced(row, done) -> bool:
+    """A failed, stopped or interrupted import of a file that has been imported completely since."""
+    return row["status"] in ("failed", "stopped", "interrupted") and any(
+        d["id"] > row["id"] and ((row["sha256"] and row["sha256"] == d["sha256"]) or (row["size"] and (row["name"], row["size"]) == (d["name"], d["size"])))
+        for d in done)
+
+
 def list_sources(con):
     rows = [dict(r) for r in con.execute(
         "SELECT id, name, path, size, sha256, status, imported_at, total, added, duplicates, contacts, damaged, COALESCE(reader,1) AS reader FROM sources ORDER BY id DESC")]
-    current = {r["sha256"] for r in rows if r["reader"] >= READER and r["status"] == "complete"}
+    done = [r for r in rows if r["status"] == "complete"]
+    rows = [r for r in rows if not _is_replaced(r, done)]
+    current = {r["sha256"] for r in done if r["reader"] >= FULL_CONTACTS}
     for r in rows:
-        r["import_again"] = r["reader"] < READER and r["status"] == "complete" and r["sha256"] not in current
+        r["import_again"] = r["reader"] < FULL_CONTACTS and r["status"] == "complete" and r["sha256"] not in current
     return rows
 
 
@@ -405,8 +564,57 @@ def index_links(con, r: dict):
                     [(r["id"], x["id"], x["name"], i) for i, x in enumerate(r.get("attached_emails", []))])
 
 
-def index_record(con, r: dict, rel_path: str, source_id=None, readable_path: str = ""):
-    """Insert one stored message record into the index (used by ingest and rebuild)."""
+def _web_links(m) -> list:
+    return [{"name": a.name, "url": a.link} for a in m.attachments if a.link]
+
+
+def index_extras(con, r: dict):
+    """Category and links to online files."""
+    kind = kind_of(r.get("message_class", ""))
+    con.execute("DELETE FROM item_kinds WHERE msg_id=?", (r["id"],))
+    if kind != "email":
+        con.execute("INSERT INTO item_kinds(msg_id, kind) VALUES (?,?)", (r["id"], kind))
+    con.execute("DELETE FROM web_links WHERE msg_id=?", (r["id"],))
+    con.executemany("INSERT INTO web_links(msg_id, name, url, pos) VALUES (?,?,?,?)",
+                    [(r["id"], x["name"], x["url"], i) for i, x in enumerate(r.get("web_links", []))])
+
+
+def index_files(con, r: dict):
+    con.execute("DELETE FROM attachments WHERE msg_id=?", (r["id"],))
+    con.executemany("INSERT INTO attachments(msg_id,orig_name,rel_path,size,sha256) VALUES (?,?,?,?,?)",
+                    [(r["id"], a["orig_name"], a["rel_path"], a["size"], a["sha256"]) for a in r["attachments"]])
+
+
+def update_record(con, r: dict):
+    """Everything of a completed email except its text."""
+    con.execute("UPDATE messages SET folder=?, attached_only=?, has_attachments=?, body_html=? WHERE id=?",
+                (r["folder"], int(bool(r.get("attached_only"))), _has_attachments(r), r.get("body_html", ""), r["id"]))
+    index_files(con, r)
+    index_links(con, r)
+    index_extras(con, r)
+
+
+def update_text(con, r: dict, row) -> int:
+    """New text of an email. row is its place in the search table; returns the new one."""
+    old = con.execute("SELECT body FROM messages WHERE id=?", (r["id"],)).fetchone()[0] or ""
+    con.execute("UPDATE messages SET body=? WHERE id=?", (r["body"], r["id"]))
+    if row is not None:
+        con.execute("DELETE FROM msg_fts WHERE rowid=? AND msg_id=?", (row, r["id"]))
+    for addr in set(extract.find_emails(r["body"])) - set(extract.find_emails(old)):
+        add_address(con, addr, "", r["date"])
+    _add_postal(con, r)
+    return con.execute("INSERT INTO msg_fts(msg_id,subject,sender,body) VALUES (?,?,?,?)",
+                       (r["id"], r["subject"], f'{r["sender_name"]} {r["sender_email"]}', r["body"])).lastrowid
+
+
+def _add_postal(con, r: dict):
+    for p in extract.find_postal(r["body"]):
+        s = f'{p["street"]}, {p["city"]}, {p["state"]} {p["zip"]}'
+        con.execute("INSERT OR IGNORE INTO postal(address, msg_id) VALUES (?,?)", (s, r["id"]))
+
+
+def index_record(con, r: dict, rel_path: str, source_id=None, readable_path: str = "") -> int:
+    """Insert one stored message record into the index (used by ingest and rebuild). Returns its row in the search table."""
     # Removing an old search entry reads the whole search table, so it is only done when there is one to remove.
     known = con.execute("SELECT 1 FROM messages WHERE id=?", (r["id"],)).fetchone()
     con.execute("INSERT OR REPLACE INTO messages(id,message_id,subject,sender_name,sender_email,date,folder,body,"
@@ -415,17 +623,15 @@ def index_record(con, r: dict, rel_path: str, source_id=None, readable_path: str
                  r["body"], _has_attachments(r), r.get("is_mine", 0), source_id, rel_path, readable_path, r.get("body_html", ""),
                  int(bool(r.get("attached_only")))))
     index_links(con, r)
+    index_extras(con, r)
     if known:
         con.execute("DELETE FROM msg_fts WHERE msg_id=?", (r["id"],))
-    con.execute("INSERT INTO msg_fts(msg_id,subject,sender,body) VALUES (?,?,?,?)",
-                (r["id"], r["subject"], f'{r["sender_name"]} {r["sender_email"]}', r["body"]))
+    row = con.execute("INSERT INTO msg_fts(msg_id,subject,sender,body) VALUES (?,?,?,?)",
+                      (r["id"], r["subject"], f'{r["sender_name"]} {r["sender_email"]}', r["body"])).lastrowid
     con.execute("DELETE FROM recipients WHERE msg_id=?", (r["id"],))
-    con.execute("DELETE FROM attachments WHERE msg_id=?", (r["id"],))
     for x in r["recipients"]:
         con.execute("INSERT INTO recipients VALUES (?,?,?,?)", (r["id"], x["kind"], x["name"], x["email"]))
-    for a in r["attachments"]:
-        con.execute("INSERT INTO attachments(msg_id,orig_name,rel_path,size,sha256) VALUES (?,?,?,?,?)",
-                    (r["id"], a["orig_name"], a["rel_path"], a["size"], a["sha256"]))
+    index_files(con, r)
     # address collection (no duplicates: email is the primary key)
     people = [(r["sender_name"], r["sender_email"])] + [(x["name"], x["email"]) for x in r["recipients"]]
     for name, addr in people:
@@ -433,9 +639,8 @@ def index_record(con, r: dict, rel_path: str, source_id=None, readable_path: str
             add_address(con, addr, name, r["date"])
     for addr in extract.find_emails(r["body"]):
         add_address(con, addr, "", r["date"])
-    for p in extract.find_postal(r["body"]):
-        s = f'{p["street"]}, {p["city"]}, {p["state"]} {p["zip"]}'
-        con.execute("INSERT OR IGNORE INTO postal(address, msg_id) VALUES (?,?)", (s, r["id"]))
+    _add_postal(con, r)
+    return row
 
 
 def add_address(con, email, name, date):

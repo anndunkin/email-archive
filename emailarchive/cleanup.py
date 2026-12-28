@@ -92,6 +92,7 @@ def remove_messages(con, store, ids, progress=None) -> int:
         rows = [(x,) for x in part]
         for sql in ("DELETE FROM recipients WHERE msg_id=?", "DELETE FROM attachments WHERE msg_id=?",
                     "DELETE FROM attached_emails WHERE parent_id=?", "DELETE FROM attached_emails WHERE child_id=?",
+                    "DELETE FROM item_kinds WHERE msg_id=?", "DELETE FROM web_links WHERE msg_id=?",
                     "DELETE FROM messages WHERE id=?"):
             con.executemany(sql, rows)
         con.commit()

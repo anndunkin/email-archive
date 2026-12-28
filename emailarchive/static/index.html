@@ -8,10 +8,12 @@
 <button data-tab="settings">Settings</button></nav><span id="loc"></span> <button id="changeloc">Change location</button> <span id="ver"></span></header>
 <main>
 <div id="notice" hidden><span id="noticetext"></span> <button id="noticeok" type="button">Dismiss</button></div>
+<div id="updatebox" class="notebox" hidden>This version can add to what is already in your archive: categories for sticky notes, chats and journal entries, normal picture files for pasted pictures, and the text of signed emails. Nothing is removed. <button id="updatego" type="button">Update archive</button></div>
 <section id="tab-search">
  <form id="sform"><input id="q" placeholder="Search subject, sender, body" autofocus>
  <input id="sender" placeholder="Sender contains"><input id="dfrom" type="date" title="From"><input id="dto" type="date" title="To">
  <input id="attname" placeholder="Attachment name contains">
+ <select id="kind" title="Kind of item" aria-label="Kind of item"><option value="">Everything</option><option value="email">Emails</option><option value="note">Sticky notes</option><option value="chat">Chats</option><option value="journal">Journal entries</option></select>
  <label class="inline"><input id="hasatt" type="checkbox"> Has attachments</label><button>Search</button></form>
  <div id="count"></div><div class="split"><ul id="results"></ul><article id="reader">Select a message.</article></div>
 </section>
@@ -21,14 +23,14 @@
  <form id="pathform"><input id="pstpath" placeholder="Path to .pst (local, mapped drive, or \\nas\share\file.pst)" size="60"><button type="button" class="native" data-pick="file" data-target="pstpath" hidden>Browse…</button><button type="button" class="netpick" data-mode="pst" data-target="pstpath">Network…</button><button>Import from path</button></form>
  <form id="upform"><input type="file" id="pstfile" accept=".pst"><button>Upload and import</button></form>
  <label class="inline"><input type="checkbox" id="force"> Import again even if this exact file was already ingested</label>
- <progress id="jobbar" max="100" value="0" hidden style="width:100%"></progress> <button id="jobstop" type="button" hidden>Stop import</button>
+ <progress id="jobbar" max="100" value="0" hidden></progress> <button id="jobstop" type="button" hidden>Stop import</button>
  <pre id="jobstatus" aria-live="polite"></pre>
  <h2>Check before you hand over files</h2>
  <p>Enter a .pst file or a folder of .pst files to see which have already been ingested. Files are compared by content, so renamed copies are recognized.</p>
  <form id="checkform"><input id="checkpath" placeholder="File or folder path" size="60"><button type="button" class="native" data-pick="file" data-target="checkpath" hidden>File…</button><button type="button" class="native" data-pick="folder" data-target="checkpath" hidden>Folder…</button><button type="button" class="netpick" data-mode="pst" data-target="checkpath">Network…</button><button>Check</button></form>
  <table id="checktable"></table>
  <h2>Files already ingested</h2>
- <p id="againnote" class="notebox" hidden>Files marked "import again" were imported before this app saved full contact details and attached emails. Import the same file again to add them. Emails already in the archive are not duplicated.</p>
+ <p id="againnote" class="notebox" hidden>Files marked "import again" were imported by an older version that saved less. Import the same file again to add what it left out, such as links to online files, pasted pictures and missing attachments. Emails already in the archive are not duplicated.</p>
  <table id="sourcetable"></table>
 </section>
 <section id="tab-files" hidden>
