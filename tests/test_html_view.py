@@ -140,3 +140,8 @@ def test_remove_old_format_only_when_new_copy_exists(cfg):
 def test_remove_old_format_requires_confirmation(client):
     assert client.post("/api/files/remove-old-format", json={}).status_code == 400
     assert client.post("/api/files/remove-old-format", json={"confirm": True}).status_code == 200
+
+
+def test_sanitize_shows_a_page_whose_head_was_never_closed():
+    out = htmlclean.sanitize("<html><head><xml><title>t</title><body><p>Hello</p><script>x()</script>")
+    assert out == "<p>Hello</p>"

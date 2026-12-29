@@ -115,6 +115,7 @@ async function loadInfo() {
   $("#remlink").value = i.remote.link; $("#remuser").value = i.remote.username; $("#rempath").value = i.remote.path;
   $("#addrinfo").textContent = `${i.contacts.toLocaleString()} contacts from Outlook. ${i.addresses.toLocaleString()} email addresses and ${i.postal.toLocaleString()} mailing addresses seen in emails.`;
   $("#ncontacts").textContent = i.contacts.toLocaleString(); $("#naddresses").textContent = i.addresses.toLocaleString(); $("#skipfolders").value = i.skip_folders.join("\n");
+  $("#ndeleted").textContent = `Deleted emails that imports skip: ${i.deleted.toLocaleString()}.`; $("#forgetdeleted").hidden = !i.deleted;
   $("#storeroot").value = i.store_root; $("#indexpath").textContent = i.index_path; $("#myaddr").value = i.my_addresses.join("\n");
   for (const [id, f] of [["csv", "csv"], ["vcf", "vcf"], ["json", "json"]]) $("#dl-" + id).onclick = e => dl(e, `/api/export/addresses.${f}`, `addresses.${f}`);
   for (const f of ["csv", "vcf", "json"]) $("#dl-c" + f).onclick = e => dl(e, `/api/export/contacts.${f}`, `contacts.${f}`);
@@ -235,7 +236,7 @@ function describeJob(j) {
     else lines.push(`${label}: ${n(j.processed)} messages`);
     if (j.phase === "importing") lines.push(`New ${n(j.added)}, duplicates ${n(j.duplicates)}, attachments saved ${n(j.attachments)}, emails attached to emails ${n(j.attached_emails)}`,
       `Contacts: new ${n(j.contacts_new)}, added to an existing contact ${n(j.contacts_merged)}, already there ${n(j.contacts_same)}, empty ${n(j.contacts_blank)}`,
-      `Skipped: calendar entries and tasks ${n(j.skipped)}, news feeds and left-out folders ${n(j.feeds)}` + (j.damaged ? `. Damaged items: ${n(j.damaged)}` : ""));
+      `Skipped: calendar entries, tasks and Outlook logs ${n(j.skipped)}, news feeds and left-out folders ${n(j.feeds)}, deleted earlier ${n(j.deleted)}` + (j.damaged ? `. Damaged items: ${n(j.damaged)}` : ""));
     if (j.folder) lines.push("Folder: " + j.folder);
     if (j.stop && j.status !== "stopped") lines.push("Stopping after the emails being saved now...");
     else if (j.seconds_left != null) lines.push(`Elapsed ${fmtTime(j.elapsed)}, about ${fmtLeft(j.seconds_left)} left`);
@@ -250,7 +251,7 @@ function describeResult(r) {
   const n = v => Number(v || 0).toLocaleString();
   return [`Finished. ${n(r.total)} items read.`, `Emails: ${n(r.added)} new, ${n(r.duplicates)} already in the archive, ${n(r.attached_emails)} found attached to other emails.`, r.completed ? `Emails already in the archive that were missing something, now completed: ${n(r.completed)}.` : "",
     `Attachments saved: ${n(r.attachments)}.`, `Contacts: ${n(r.contacts_new)} new, ${n(r.contacts_merged)} added to an existing contact, ${n(r.contacts_same)} already there, ${n(r.contacts_blank)} empty.`,
-    `Skipped: ${n(r.skipped)} calendar entries and tasks, ${n(r.feeds)} from news feeds and left-out folders.`, r.damaged ? `Damaged: ${n(r.damaged)}. See the list below for details.` : ""];
+    `Skipped: ${n(r.skipped)} calendar entries, tasks and Outlook logs, ${n(r.feeds)} from news feeds and left-out folders, ${n(r.deleted)} deleted earlier.`, r.damaged ? `Damaged: ${n(r.damaged)}. See the list below for details.` : ""];
 }
 async function runJob(r, onDone) {
   const st = $("#jobstatus"), bar = $("#jobbar");
@@ -470,6 +471,10 @@ document.querySelectorAll("#abmode button").forEach(b => b.onclick = () => {
   $("#abq").placeholder = book === "contacts" ? "Name, company, email, phone, city, notes" : "Name or email address"; loadBook().catch(x => alert(x.message));
 });
 
+$("#forgetdeleted").onclick = async () => {
+  if (!await confirmDialog("Allow all deleted emails to be imported again? They come back when you import a file that has them.")) return;
+  try { await post("/api/deleted/forget", {confirm: true}); loadInfo(); } catch (x) { alert(x.message); }
+};
 $("#removeskipped").onclick = async () => {
   const st = $("#removestatus"), b = $("#removeskipped");
   try {

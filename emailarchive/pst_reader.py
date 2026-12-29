@@ -50,10 +50,17 @@ class RawMessage:
         return (self.message_class.upper() + ".").startswith("IPM.POST.RSS.")
 
     @property
+    def is_sync_log(self) -> bool:
+        """A log that Outlook wrote itself. It was never sent, so it has no message id and no sender address."""
+        own = self.subject.startswith("Synchronization Log:") or \
+            self.subject.strip() == "Modification Resolution" and "sync issues" in self.folder.lower().split("/")
+        return own and not self.message_id and not self.sender_email
+
+    @property
     def is_left_out(self) -> bool:
-        """Outlook's own free/busy data, or a calendar entry or task with nothing attached. Meeting invitations (IPM.Schedule.*) and task requests
+        """Outlook's own free/busy data and logs, or a calendar entry or task with nothing attached. Meeting invitations (IPM.Schedule.*) and task requests
         (IPM.TaskRequest*) are emails, so they are kept."""
-        return (self.message_class.upper() + ".").startswith("IPM.MICROSOFT.SCHEDULEDATA.") or \
+        return (self.message_class.upper() + ".").startswith(("IPM.MICROSOFT.SCHEDULEDATA.", "IPM.NOTE.EXCHANGE.ACTIVESYNC.MAILBOXLOG.")) or self.is_sync_log or \
             is_calendar_or_task(self.message_class) and not self.attachments
 
 

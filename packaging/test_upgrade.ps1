@@ -29,7 +29,6 @@ function Start-App($version) {
 function Get-Archive {
   $s = foreach ($q in "search?limit=200", "contacts", "addresses", "sources") {
     $r = Invoke-RestMethod "$url/api/$q" -Headers $h
-    foreach ($x in @($r.results)) { if ($x) { $x.PSObject.Properties.Remove("kind") } }  # new in 1.3.0
     $r | ConvertTo-Json -Depth 10 -Compress
   }
   $f = Get-ChildItem "$data\store" -Recurse -File | Sort-Object FullName | ForEach-Object { "$($_.FullName) $((Get-FileHash $_.FullName).Hash)" }
@@ -56,7 +55,7 @@ $expected = python -c "import sys; print('python%d%d.dll' % sys.version_info[:2]
 if ($dlls.Count -ne 1 -or $dlls[0].Name -ne $expected) { throw "expected only $expected after the upgrade, found: $($dlls.Name -join ', ')" }
 $p = Start-App $v
 if ((Get-Archive) -ne $before) { throw "the archive changed during the upgrade" }
-if (-not (Invoke-RestMethod "$url/api/info" -Headers $h).update_needed) { throw "the archive update was not offered" }
+if ((Invoke-RestMethod "$url/api/info" -Headers $h).update_needed) { throw "the archive update is offered again" }  # done since 1.3.0; it can still be run
 $job = (Invoke-RestMethod -Method Post "$url/api/update" -Headers $h).job
 for ($i = 0; $i -lt 60; $i++) { Start-Sleep 1; $j = Invoke-RestMethod "$url/api/jobs/$job" -Headers $h; if ($j.status -ne "running") { break } }
 if ($j.status -ne "done") { throw "the archive update failed: $($j.error)" }

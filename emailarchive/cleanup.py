@@ -67,12 +67,16 @@ def _delete_files(store, paths, progress):
                 continue
 
 
-def remove_messages(con, store, ids, progress=None) -> int:
-    """Files go first and the index last, so an interrupted run can simply be repeated."""
+def remove_messages(con, store, ids, progress=None, remember=False) -> int:
+    """Files go first and the index last, so an interrupted run can simply be repeated.
+    remember: imports skip these emails from now on."""
     progress = progress or (lambda phase, done, total: None)
     ids = set(ids)
     # an email that a remaining email has attached stays, so that link keeps working
     ids -= {c for c in ids if any(r[0] not in ids for r in con.execute("SELECT parent_id FROM attached_emails WHERE child_id=?", (c,)))}
+    if remember:
+        con.executemany("INSERT OR REPLACE INTO deleted(id, subject, date) SELECT id, subject, date FROM messages WHERE id=?", [(i,) for i in ids])
+        con.commit()
     ids = with_attached(con, ids)
     if not ids:
         return 0

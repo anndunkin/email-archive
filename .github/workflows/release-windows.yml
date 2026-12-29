@@ -122,7 +122,7 @@ jobs:
           Write-Host "installer smoke test passed"
       - name: Upgrade from the previous release
         shell: pwsh
-        run: packaging\test_upgrade.ps1 1.2.1
+        run: packaging\test_upgrade.ps1 1.3.0
       - if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with: {files: "dist-installer/*.exe"}

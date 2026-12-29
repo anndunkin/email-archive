@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS contacts(id TEXT PRIMARY KEY, kind TEXT, name TEXT, s
 CREATE TABLE IF NOT EXISTS item_kinds(msg_id TEXT PRIMARY KEY, kind TEXT);  -- only what is not an email: note, chat, journal
 CREATE TABLE IF NOT EXISTS web_links(msg_id TEXT, name TEXT, url TEXT, pos INTEGER);  -- attachments that were files kept online
 CREATE INDEX IF NOT EXISTS idx_link_msg ON web_links(msg_id);
+-- emails that were deleted on purpose: importing a file again does not bring them back
+CREATE TABLE IF NOT EXISTS deleted(id TEXT PRIMARY KEY, subject TEXT, date TEXT);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE VIRTUAL TABLE IF NOT EXISTS msg_fts USING fts5(msg_id UNINDEXED, subject, sender, body);
 """

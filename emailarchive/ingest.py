@@ -1,5 +1,6 @@
 import datetime as dt
 import hashlib
+import html
 import json
 import re
 import time
@@ -106,16 +107,36 @@ def _words(text: str) -> list:
 
 def _topic(subject: str) -> str:
     """Subject without RE:, FW:, a [list name] and the like, and without differences in case, spaces and punctuation."""
+    subject = re.sub(r"(?is)\s+boundary=\"[^\"]*(\".*)?$", "", subject or "")  # mail header text some senders leave behind the subject
     return " ".join(_words(re.sub(r"(?i)^(\s*((re|fwd?|copy|accepted|declined|tentative|updated|canceled|cancelled)\s*:|\[[^\[\]]*\]))+", "",
                                   subject or "")))
 
 
-def is_fuller(new: str, old: str) -> bool:
-    """True when new has all of old and clearly more. Two copies that merely differ are left as they are."""
-    a, b = _words(new), _words(old)
-    if not b:
-        return bool(a)
-    return len(a) >= len(b) + 5 and sum((Counter(a) & Counter(b)).values()) >= 0.95 * len(b)
+_WEB = re.compile(r"(?i)\b(https?://|mailto:|tel:|cid:)[^\s<>\"]+")  # one copy can spell out the addresses behind its links
+
+
+def _apart(a: str, b: str) -> bool:
+    """Dates more than a day apart. Copies of one email can differ by hours, because of time zones and summer time."""
+    try:
+        x, y = (dt.datetime.fromisoformat(s[:19]) for s in (a, b))
+    except (TypeError, ValueError):
+        return False
+    return abs((x - y).total_seconds()) > 25 * 3600
+
+
+def _addresses(text: str) -> set:
+    """Web addresses in a text or page, without differences in how mail programs write them."""
+    text = html.unescape((text or "").replace("=3D", "="))
+    return {m.group().rstrip(".,;:!?)]}'*").lower() for m in _WEB.finditer(text) if not m.group().lower().startswith("cid:")}
+
+
+def is_fuller(new: str, old: str, new_html: str = "") -> bool:
+    """True when new has all of old and clearly more, besides web addresses. Two copies that merely differ are left as they
+    are, and so is a text with web addresses that the new copy has neither in its text nor behind its links."""
+    a, b = _words(_WEB.sub(" ", new or "")), _words(_WEB.sub(" ", old or ""))
+    if b and not (len(a) >= len(b) + 5 and sum((Counter(a) & Counter(b)).values()) >= 0.95 * len(b)):
+        return False
+    return bool(a) and _addresses(old) <= _addresses(new) | _addresses(new_html)
 
 
 class Importer:
@@ -129,6 +150,7 @@ class Importer:
         self.book = contacts.ContactBook(con)
         self.group, self.pages, self.updated = [], {}, []  # pages: {id: page} of the emails in this group
         self.outdated = set()  # contacts and feed items that earlier versions saved as if they were emails
+        self.deleted = {r[0] for r in con.execute("SELECT id FROM deleted")}  # deleted on purpose, so not saved again
         self.committed = self.attachments = self.attached_emails = 0
         self.damaged, self.damaged_list = 0, []
         self.new_text = set()  # emails in updated whose text changed
@@ -147,13 +169,24 @@ class Importer:
         return self.distinct(m, msg_id_for(m))
 
     def distinct(self, m, mid: str) -> str:
-        """mid, or another id when mid belongs to an email with a different subject: every meeting of a series has the same
-        message id, but each can have its own agenda and files."""
-        rec = next((x for x in [g[0] for g in self.group] + self.updated if x["id"] == mid), None) if mid in self.pages else None
-        row = rec or self.con.execute("SELECT subject FROM messages WHERE id=?", (mid,)).fetchone()
-        if row is None or _topic(row["subject"]) == _topic(m.subject):
+        """mid, or another id when mid belongs to a different email. Every meeting of a series has the same message id, but each
+        can have its own agenda and files. Some senders (airlines, shops) use one message id for all their emails, and often the
+        same subject too: those were sent more than a day apart and say something else."""
+        row = self._known(mid)
+        if row is not None and _topic(row["subject"]) != _topic(m.subject):
+            mid = hashlib.sha256(f"other:{mid}:{_topic(m.subject)}".encode("utf-8", "replace")).hexdigest()[:32]
+            row = self._known(mid)
+        if row is None or not _apart(m.date, row["date"]) or not sum((Counter(_words(m.body)) - Counter(_words(row["body"]))).values()):
             return mid
-        return hashlib.sha256(f"other:{mid}:{_topic(m.subject)}".encode("utf-8", "replace")).hexdigest()[:32]
+        sent = dt.datetime.fromisoformat(m.date[:19])
+        ids = [hashlib.sha256(f"other:{mid}:{(sent + dt.timedelta(hours=h)).isoformat()[:16]}".encode()).hexdigest()[:32] for h in (0, 1, -1)]
+        return next((i for i in ids if self._known(i) is not None), ids[0])  # an hour more or less: a copy saved in summer time
+
+    def _known(self, mid: str):
+        """Subject, date and text of an email that is saved, waiting to be saved with this group, or deleted on purpose (without its text)."""
+        rec = next((x for x in [g[0] for g in self.group] + self.updated if x["id"] == mid), None) if mid in self.pages else None
+        return rec or self.con.execute("SELECT subject, date, body FROM messages WHERE id=?", (mid,)).fetchone() or \
+            self.con.execute("SELECT subject, date, '' AS body FROM deleted WHERE id=? AND subject IS NOT NULL", (mid,)).fetchone()
 
     def page_of(self, mid: str):
         """Page of a saved email, or None when it is not in the archive yet."""
@@ -271,7 +304,7 @@ class Importer:
         if inner:
             seen = self._children(have["children"])
             out["attached"] = [x for x in inner if (x[1].subject, x[1].date) not in seen]
-        if is_fuller(m.body, have["body"]):
+        if is_fuller(m.body, have["body"], m.body_html):
             out["text"] = (m.body, m.body_html, m.body_format)
         elif not have["html"] and m.body_html.strip() and _words(m.body) == _words(have["body"]):
             out["text"] = (have["body"], m.body_html, None)
@@ -413,7 +446,7 @@ def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, forc
         expected = count_messages(str(p))
     except Exception:  # a damaged folder tree: carry on without a total
         expected = 0
-    n = {k: 0 for k in ("total", "added", "duplicates", "completed", "skipped", "feeds", "contacts_new", "contacts_merged", "contacts_same", "contacts_blank")}
+    n = {k: 0 for k in ("total", "added", "duplicates", "completed", "skipped", "feeds", "deleted", "contacts_new", "contacts_merged", "contacts_same", "contacts_blank")}
     now = dt.datetime.now().isoformat(timespec="seconds")
     db.begin(con)
     cur = con.execute("INSERT INTO sources(path, name, size, sha256, status, imported_at, total, added, duplicates, reader) "
@@ -460,7 +493,9 @@ def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, forc
                     run.outdated.add(msg_id_for(m))
             else:
                 mid = run.id_of(m)
-                if mid in run.pages or in_index(mid):
+                if mid in run.deleted:
+                    n["deleted"] += 1
+                elif mid in run.pages or in_index(mid):
                     n["duplicates"] += 1
                     n["completed"] += run.complete_existing(m, mid)
                 else:

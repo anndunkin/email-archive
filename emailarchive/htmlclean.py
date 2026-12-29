@@ -62,6 +62,9 @@ class _Cleaner(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         tag = tag.lower()
+        if tag == "body":  # the page starts here, even when its head or something in it was never closed
+            self.skip = 0
+            return
         if self.skip:
             if tag in _DROP_WITH_CONTENT:
                 self.skip += 1

@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased
+## 1.3.1
+
+### Added
+- Emails that were deleted from the archive on purpose are remembered: importing a file again does not bring them back. Settings shows how many there are and has a button to allow them again.
+
+### Changed
+- Outlook's synchronization logs, its "Modification Resolution" notices and phone (ActiveSync) mailbox logs are never imported.
+
+### Fixed
+- Some airlines and shops use one message ID for all their emails. Emails with the same ID and subject that were sent more than a day apart and say something else are now saved separately instead of as one. Import the file again to add the missing ones.
+- Mail header text that some senders leave behind the subject no longer makes a second copy of an email.
+- The formatting of emails whose page header was never closed is kept.
+- An email is not replaced by another copy that only spells out the addresses behind its links, or by one that lacks web addresses the saved one has.
+- The Settings page fits small screens when the path of the search index is long.
 
 ## 1.3.0
 

@@ -152,7 +152,7 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
     def info(con=Depends(get_con)):
         c = lambda t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]  # nosec B608 - fixed table names
         return {"version": __version__, "messages": c("messages"), "attachments": c("attachments"),
-                "addresses": c("addresses"), "contacts": c("contacts"), "skip_folders": cfg.data["skip_folders"], "postal": c("postal"), "store_root": str(cfg.store_root),
+                "addresses": c("addresses"), "contacts": c("contacts"), "deleted": c("deleted"), "skip_folders": cfg.data["skip_folders"], "postal": c("postal"), "store_root": str(cfg.store_root),
                 "index_path": str(cfg.index_path), "index_notice": _notice(), "update_needed": update.is_needed(con), "my_addresses": cfg.my_addresses, "auth_required": bool(token),
                 "location": {"connected": state["store"] is not None, "mode": state["mode"], "setup_needed": setup_needed(),
                              "where": state["backend"].describe() if state["backend"] else ""},
@@ -343,6 +343,18 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
                 con.close()
         threading.Thread(target=run, daemon=True).start()
         return {"job": job_id}
+
+    @app.post("/api/deleted/forget")
+    def deleted_forget(body: dict, con=Depends(get_con)):
+        """Let imports bring back emails that were deleted."""
+        if body.get("confirm") is not True:
+            raise HTTPException(400, "This must be confirmed")
+        if _busy():
+            raise HTTPException(409, "An import is running. Try again when it is finished.")
+        db.begin(con)
+        n = con.execute("DELETE FROM deleted").rowcount
+        con.commit()
+        return {"forgotten": n}
 
     @app.post("/api/update")
     def update_run():

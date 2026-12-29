@@ -209,6 +209,44 @@ def test_meetings_of_a_series_are_kept_apart(box):
     clean(box)
 
 
+def test_header_text_behind_the_subject_does_not_make_a_second_copy(box):
+    junk = "\tboundary=\"----=_Part_1_2.3\""
+    box([series("Lunch menu")])
+    assert box([series("Lunch menu" + junk)])["added"] == 0 and one(box.con, "SELECT COUNT(*) FROM messages") == 1
+    box([series("Board notes" + junk)])
+    assert box([series("Board notes")])["added"] == 0 and one(box.con, "SELECT COUNT(*) FROM messages") == 2
+    assert box([series("Boundary = \"north fence\" survey")])["added"] == 1
+    clean(box)
+
+def trip(date, body, *atts):
+    m = series("Your trip", *atts)
+    m.date, m.body = date, body
+    return m
+
+
+def test_different_emails_with_one_id_and_subject_are_kept_apart(box):
+    trips = [trip("2010-07-23T15:58:00", "Seattle to San Jose"), trip("2010-09-01T20:57:00", "Portland to Lihue", RawAttachment("pass.pdf", b"p")),
+             trip("2010-10-07T00:06:00", "Phoenix to Seattle")]
+    r = box(trips)
+    assert r["added"] == 3 and one(box.con, "SELECT COUNT(*) FROM messages") == 3
+    assert box(trips)["added"] == 0 == box(trips)["completed"]
+    an_hour_off = trip("2010-09-01T19:57:00", "Portland to Lihue")
+    same_text_later = trip("2010-12-24T10:00:00", "Seattle to San Jose")
+    assert box([an_hour_off, same_text_later])["added"] == 0
+    assert box([mail(9, wrap(trip("2011-01-18T02:58:00", "Boston to Denver"))), mail(8, wrap(trips[2]))])["attached_emails"] == 1
+    assert one(box.con, "SELECT COUNT(*) FROM messages WHERE subject='Your trip'") == 4
+    clean(box)
+
+
+def test_addresses_behind_links_do_not_hide_a_fuller_copy(box):
+    a, b = mail(1), mail(1)
+    a.body = "Your order https://shop.test/gp/r.html?C=3D1&K=2&M=urn:x has shipped"
+    b.body = "Your order has shipped. It arrives on Monday and contains one book about stamps."
+    b.body_html = '<p>Your <a href="https://shop.test/gp/r.html?C=1&amp;K=2&amp;M=urn:x">order</a> has shipped. It arrives on Monday.</p>'
+    box([a])
+    assert box([b])["completed"] == 1 and record(box, "mail 1")["body"] == b.body
+    clean(box)
+
 def test_saved_attached_emails_are_completed_too(box):
     box([mail(1, wrap(mail(2)))])
     r = box([mail(1, wrap(mail(2, RawAttachment("late.pdf", b"l"), wrap(mail(3)))))])
@@ -304,3 +342,14 @@ def test_voice_note_audio():
     wav = b"RIFF\x04\0\0\0WAVEdata"
     item = S(number_of_record_sets=1, get_record_set=lambda i: S(entries=[S(data=b"x" * 80), S(data=None), S(data=wav)]))
     assert [(a.name, a.data) for a in _voice_note(item, "Memo")] == [("Memo.wav", wav)]
+
+
+def test_a_text_is_not_replaced_by_one_without_its_web_addresses(box):
+    a, b = mail(1), mail(1)
+    a.body = "Please read the report at https://agency.test/report.pdf."
+    b.body = "Please read the report at the usual place and tell me what you think before Monday."
+    box([a])
+    box([b])
+    assert record(box, "mail 1")["body"] == a.body
+    assert ingest.is_fuller(b.body + " (HTTPS://agency.test/report.pdf)", a.body)
+    assert ingest.is_fuller("words", "") and not ingest.is_fuller("", "")

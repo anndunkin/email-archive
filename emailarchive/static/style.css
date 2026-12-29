@@ -48,3 +48,4 @@ dialog.wide{width:min(1000px,94vw);max-width:94vw}.msgview iframe{width:100%;hei
 .notebox{background:#fff7e0;border:1px solid #e0c36a;padding:8px 12px}
 input,textarea{max-width:100%}#jobbar{width:100%}
 @media(max-width:800px){#sourcetable,#checktable,#filetable{display:block;overflow-x:auto}}
+code{overflow-wrap:anywhere}
