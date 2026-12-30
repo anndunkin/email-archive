@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.1
+
+### Changed
+- An email without a message ID, such as most sent emails, is recognized when another file has the same one: same subject, sender and time, and nearly the same text. When the time has no seconds, the first words and the recipients must be the same as well, so that a reply and a forward sent within a minute are both kept. Chats, and emails within one file, count as the same only when their text is identical. Anything the new copy has in addition is added to the saved email.
+- Shared folders of an offline mailbox (`.ost`), such as other people's calendars and team sites, are not imported.
+- A calendar entry without a date is imported only when it has a file that is not in the archive yet. It gets the date it was created, shown as approximate.
+- People in Outlook's autocomplete list (the "Recipient Cache" folder) become contacts only when there is more than a name and an address.
+- "Dell Calendar" is added once to the list of folders to leave out. The list is in Settings.
+
 ## 1.4.0
 
 ### Added

@@ -21,7 +21,7 @@ class Config:
             "store_root": str(self.config_dir / "store"),
             "index_path": str(self.config_dir / "index.db"),
             "my_addresses": [],
-            "skip_folders": ["RSS Feeds", "MSNBC News", "System Access"],  # Outlook folders that are never imported
+            "skip_folders": ["RSS Feeds", "MSNBC News", "System Access", "Dell Calendar"],  # Outlook folders that are never imported
             "remote_link": "",       # UGREENlink ID or address, e.g. https://ug.link/yourid
             "remote_username": "",
             "remote_path": "",
@@ -33,9 +33,10 @@ class Config:
         if self.path.exists():
             saved = json.loads(self.path.read_text(encoding="utf-8"))
             self.data.update(saved)
-            if "skip_folders" in saved and saved.get("skip_list", 1) < 2 and "System Access" not in saved["skip_folders"]:
-                self.data["skip_folders"] = saved["skip_folders"] + ["System Access"]  # new in 1.3.0, added once
-        self.data["skip_list"] = 2
+            if "skip_folders" in saved:  # names that were new in 1.3.0 and 1.4.1 are added once
+                new = [name for since, name in ((2, "System Access"), (3, "Dell Calendar")) if saved.get("skip_list", 1) < since]
+                self.data["skip_folders"] = list(dict.fromkeys(saved["skip_folders"] + new))
+        self.data["skip_list"] = 3
 
     @property
     def store_root(self) -> Path:

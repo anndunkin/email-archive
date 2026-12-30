@@ -48,6 +48,7 @@ class RawMessage:
     loose: bool = False  # read from a .msg file
     date_approximate: bool = False  # the email has no date of its own; this is when its file was made
     place: str = ""  # position in the file, set only when nothing else tells this item apart
+    made: str = ""  # when an item without a date was created
 
     @property
     def is_rss(self) -> bool:
@@ -262,6 +263,7 @@ def _convert(m, folder: str, depth: int = 0) -> RawMessage:
     s_name = s_name or (get("sender", lambda: m.sender_name) or "")
     dt = get("date", lambda: m.delivery_time) or get("date", lambda: m.client_submit_time)
     date = dt.isoformat() if dt else ""
+    made = None if dt or loose else get("date", lambda: m.creation_time)
     body, fmt, rtf_src = _text(get("text", lambda: m.plain_text_body)), "plain", ""
     raw_html = get("formatted text", lambda: m.html_body)
     if not body.strip():
@@ -304,7 +306,7 @@ def _convert(m, folder: str, depth: int = 0) -> RawMessage:
                       sender_email=s_email.lower(), date=date,
                       message_id=message_id, recipients=recs,
                       body=body, body_format=fmt, body_html=html_text, body_rtf=rtf_src, message_class=cls,
-                      attachments=atts, contact=contact, problems=problems, loose=loose)
+                      attachments=atts, contact=contact, problems=problems, loose=loose, made=made.isoformat() if made else "")
 
 
 def count_messages(path: str) -> int:
@@ -325,14 +327,20 @@ def folder_is_left_out(folder: str, names) -> bool:
     return any(part.strip().lower() in wanted for part in folder.split("/"))
 
 
+def is_shared(folder: str) -> bool:
+    """A folder next to the mailbox itself, where Outlook keeps other people's calendars and team sites in an .ost file."""
+    return [x.lower() for x in folder.split("/")[2:3]] == ["shared data"]
+
+
 def read_pst(path: str, skip_folders=()) -> Iterator[RawMessage]:
     """Every item of the file. Items in skip_folders are counted but not opened: only folder and type are set."""
+    offline = str(path).lower().endswith(".ost")
     f = pypff.file()
     f.open(str(path))
     try:
         def walk(fo, prefix):
             name = prefix + "/" + (fo.name or "") if prefix or fo.name else ""
-            left_out = folder_is_left_out(name, skip_folders)
+            left_out = folder_is_left_out(name, skip_folders) or offline and is_shared(name)
             for i in range(fo.number_of_sub_messages):
                 if left_out:
                     yield RawMessage(name, "", "", "", "", "", message_class="LEFT.OUT")

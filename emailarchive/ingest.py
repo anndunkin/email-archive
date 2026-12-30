@@ -12,7 +12,7 @@ from . import contacts, db, extract, htmlclean, readable
 from .kinds import kind_of
 from .msg_reader import find_files, long_path, read_msg
 from .outlook_contacts import is_contact
-from .pst_reader import RawMessage, count_messages, read_pst
+from .pst_reader import RawMessage, count_messages, is_calendar_or_task, read_pst
 from .store import Store, StoreError, sha256_bytes
 
 # What an import captures: 2 = 1.2.0, full contact details and attached emails; 3 = 1.3.0, pictures from pasted objects,
@@ -172,9 +172,41 @@ def _same_moment(a: str, b: str) -> bool:
     return gap <= 14 * 3600 + 120 and min(gap % 3600, 3600 - gap % 3600) <= 120
 
 
+def _same_second(a: str, b: str) -> bool:
+    try:
+        x, y = (dt.datetime.fromisoformat(s[:19]) for s in (a, b))
+    except (TypeError, ValueError):
+        return False
+    return abs((x - y).total_seconds()) <= 2
+
+
 def _same_text(a: str, b: str) -> bool:
     a, b = (Counter(_words(_WEB.sub(" ", x or ""))) for x in (a, b))
     return sum((a & b).values()) >= 0.95 * max(sum(a.values()), sum(b.values()))
+
+
+def _plain(subject: str) -> str:
+    """Subject without the "Copy:" of a copied calendar entry. RE: and FW: stay: both can be sent within a minute."""
+    return re.sub(r"(?i)^\s*(copy:\s*)+", "", subject or "").strip()
+
+
+def _holds(a: str, b: str, start: bool) -> bool:
+    """True when one text has nearly all of the other. Only for emails of the same time: one copy can lack the older emails
+    below it, or run words of a table together. start: they must also begin the same way, where a reply has its own words."""
+    a, b = (_words(_WEB.sub(" ", x or "")) for x in (a, b))
+    n = min(len(a), len(b))
+    if not n or start and a[:min(n, 12)] != b[:min(n, 12)]:
+        return a == b
+    return sum((Counter(a) & Counter(b)).values()) >= 0.75 * n
+
+
+def _is_chat(m) -> bool:
+    return m.message_class.upper().startswith("IPM.NOTE.MICROSOFT.CONVERSATION")
+
+
+def _to_the_minute(m) -> bool:
+    """Many sent emails have no seconds in their time. Parts of a chat can be saved a second apart."""
+    return m.date[17:19] in ("", "00") or _is_chat(m)
 
 
 class Importer:
@@ -193,7 +225,7 @@ class Importer:
         self.damaged, self.damaged_list = 0, []
         self.new_text = set()  # emails in updated whose text changed
         self.busy = set()  # emails being completed right now
-        self.by_subject = None  # {subject: [(id, date, was deleted)]}, read when the first loose .msg file needs it
+        self.by_subject = None  # {subject without Copy: : [(id, date, was deleted, is from this import)]}, read when the first loose .msg file needs it
         self.search_rows = None  # {id: row of the search table}, read when first needed
 
     def note_damage(self, m, problems):
@@ -206,28 +238,41 @@ class Importer:
         if m.place:
             return hashlib.sha256(f"damaged:{self.digest}:{m.place}".encode("utf-8", "replace")).hexdigest()[:32]
         mid = self.distinct(m, msg_id_for(m))
-        return self.copy_of(m, mid) if m.loose else mid
+        return self.copy_of(m, mid) if m.loose or not m.message_id else mid
 
     def copy_of(self, m, mid: str) -> str:
-        """The id of the same email from another file. A loose .msg file often lacks the message id that a .pst file has, so
-        it is recognised by its subject, time, sender and text. Otherwise mid."""
+        """The id of the same email from another file. A loose .msg file often lacks the message id that a .pst file has, and sent
+        emails have none at all, so these are recognised by their subject, time, sender and text. Otherwise mid. In a mailbox the
+        time must be the same to the second: a reply can hold all of the email it answers."""
+        same_time = _same_moment if m.loose else _same_second
         if self.by_subject is None:
             self.by_subject = {}
             for sql, gone in (("SELECT id, subject, date FROM messages", False), ("SELECT id, subject, date FROM deleted WHERE subject IS NOT NULL", True)):
                 for r in self.con.execute(sql):
-                    self.by_subject.setdefault(r[1], []).append((r[0], r[2], gone))
+                    self.by_subject.setdefault(_plain(r[1]), []).append((r[0], r[2], gone, False))
         if mid not in self.deleted and self.page_of(mid) is None:
-            for other, date, gone in self.by_subject.get(m.subject, []):
-                if _same_moment(m.date, date) and (gone or self._same_email(m, other)):
+            for other, date, gone, here in self.by_subject.get(_plain(m.subject), []):
+                if same_time(m.date, date) and (gone or self._same_email(m, other, here)):
                     return other
-            self.by_subject.setdefault(m.subject, []).append((mid, m.date, False))
+            self.by_subject.setdefault(_plain(m.subject), []).append((mid, m.date, False, True))
         return mid
 
-    def _same_email(self, m, mid: str) -> bool:
-        sql = "SELECT sender_name, sender_email, body FROM messages WHERE id=?"
+    def _same_email(self, m, mid: str, here: bool = False) -> bool:
+        """Rather a second copy than a lost email: when in doubt the answer is no."""
+        sql = "SELECT sender_name, sender_email, body, folder FROM messages WHERE id=?"
         r = next((g[0] for g in self.group if g[0]["id"] == mid), None) or self.con.execute(sql, (mid,)).fetchone()
-        if r is None or not _same_text(m.body, r["body"]):
+        if r is not None and not m.loose and (here or _is_chat(m)) and _words(m.body) != _words(r["body"]):
+            return False  # one file has the same text for both copies, and a chat is saved again when it goes on
+        rough = not m.loose and _to_the_minute(m)
+        if r is None or not (_same_text(m.body, r["body"]) if m.loose else _holds(m.body, r["body"], rough)):
             return False
+        if rough and not is_calendar_or_task(m.message_class):  # the same words can go to several people within a minute
+            theirs = [x["name"] for x in r["recipients"]] if "recipients" in r.keys() else \
+                [x[0] for x in self.con.execute("SELECT name FROM recipients WHERE msg_id=?", (mid,))]
+            if {" ".join(sorted(_words(x[1]))) for x in m.recipients} != {" ".join(sorted(_words(x))) for x in theirs}:
+                return False
+        if not m.loose and is_calendar_or_task(m.message_class) != ("calendar" in (r["folder"] or "").lower().rsplit("/", 1)[-1]):
+            return False  # an invitation and the calendar entry made from it are two things
         if m.sender_email and r["sender_email"]:
             return m.sender_email == r["sender_email"] or set(_words(m.sender_name)) == set(_words(r["sender_name"])) != set()
         a, b = (set(_words(x)) for x in (m.sender_name, r["sender_name"]))
@@ -246,6 +291,13 @@ class Importer:
         sent = dt.datetime.fromisoformat(m.date[:19])
         ids = [hashlib.sha256(f"other:{mid}:{(sent + dt.timedelta(hours=h)).isoformat()[:16]}".encode()).hexdigest()[:32] for h in (0, 1, -1)]
         return next((i for i in ids if self._known(i) is not None), ids[0])  # an hour more or less: a copy saved in summer time
+
+    def is_leftover(self, m, mid: str) -> bool:
+        """A calendar entry without a date, whose files are all in the archive already."""
+        if m.date or not is_calendar_or_task(m.message_class) or self.page_of(mid) is not None:
+            return False
+        have = set(self.saved.values())
+        return all(not a.embedded and not a.link and (not a.data or sha256_bytes(a.data) in have) for a in m.attachments)
 
     def _known(self, mid: str):
         """Subject, date and text of an email that is saved, waiting to be saved with this group, or deleted on purpose (without its text)."""
@@ -557,6 +609,8 @@ def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, forc
                 n["skipped"] += 1
             elif m.is_system_notice:
                 n["notices"] += 1
+            elif m.contact is not None and contacts.is_only_address(m):
+                n["skipped"] += 1
             elif m.contact is not None:
                 n["contacts_" + run.save_contact(m)] += 1
                 if in_index(msg_id_for(m)):
@@ -568,7 +622,11 @@ def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, forc
                 elif mid in run.pages or in_index(mid):
                     n["duplicates"] += 1
                     n["completed"] += run.complete_existing(m, mid)
+                elif run.is_leftover(m, mid):
+                    n["skipped"] += 1
                 else:
+                    if not m.date and m.made:
+                        m.date, m.date_approximate = m.made, True
                     run.save_email(m, mid)
                     n["added"] += 1
             if m.problems:

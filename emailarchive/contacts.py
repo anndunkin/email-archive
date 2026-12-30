@@ -79,6 +79,12 @@ def is_blank(c: dict) -> bool:
     return not c["fields"]
 
 
+def is_only_address(m) -> bool:
+    """An entry of Outlook's autocomplete list without anything besides a name and an address."""
+    return "recipient cache" in m.folder.lower().split("/") and not m.attachments and \
+        not any(f["field"] not in WEAK | {"email", "im"} for f in m.contact["fields"])
+
+
 class ContactBook:
     """All contacts in memory during an import, so each new one can be matched at once."""
 
