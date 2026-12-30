@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import contacts, db, extract, htmlclean, readable
 from .kinds import kind_of
+from .msg_reader import find_files, long_path, read_msg
 from .outlook_contacts import is_contact
 from .pst_reader import RawMessage, count_messages, read_pst
 from .store import Store, StoreError, sha256_bytes
@@ -47,6 +48,28 @@ def file_sha256(path, progress=None) -> str:
             done += len(chunk)
             if progress:
                 progress(done)
+    return h.hexdigest()
+
+
+def is_loose(path) -> bool:
+    """A .msg file, or a folder with .msg files in it."""
+    return Path(path).suffix.lower() == ".msg" or Path(path).is_dir()
+
+
+def source_size(path) -> int:
+    return sum(Path(f).stat().st_size for _, f in find_files(path)) if is_loose(path) else Path(path).stat().st_size
+
+
+def source_sha256(path, progress=None) -> str:
+    """What identifies a source: the content of the file, or the names and content of all .msg files in a folder."""
+    if not Path(path).is_dir():
+        return file_sha256(long_path(path), progress)
+    h, done = hashlib.sha256(b"folder of .msg files\n"), 0
+    for name, full in find_files(path):
+        h.update(f"{name}\0{file_sha256(full)}\n".encode("utf-8", "surrogatepass"))
+        done += Path(full).stat().st_size
+        if progress:
+            progress(done)
     return h.hexdigest()
 
 
@@ -139,6 +162,21 @@ def is_fuller(new: str, old: str, new_html: str = "") -> bool:
     return bool(a) and _addresses(old) <= _addresses(new) | _addresses(new_html)
 
 
+def _same_moment(a: str, b: str) -> bool:
+    """The same time, give or take whole hours: programs did not agree on time zones and summer time."""
+    try:
+        x, y = (dt.datetime.fromisoformat(s[:19]) for s in (a, b))
+    except (TypeError, ValueError):
+        return False
+    gap = abs((x - y).total_seconds())
+    return gap <= 14 * 3600 + 120 and min(gap % 3600, 3600 - gap % 3600) <= 120
+
+
+def _same_text(a: str, b: str) -> bool:
+    a, b = (Counter(_words(_WEB.sub(" ", x or ""))) for x in (a, b))
+    return sum((a & b).values()) >= 0.95 * max(sum(a.values()), sum(b.values()))
+
+
 class Importer:
     """One import run: saves emails (with the emails attached to them) and contacts, a group at a time."""
 
@@ -155,6 +193,7 @@ class Importer:
         self.damaged, self.damaged_list = 0, []
         self.new_text = set()  # emails in updated whose text changed
         self.busy = set()  # emails being completed right now
+        self.by_subject = None  # {subject: [(id, date, was deleted)]}, read when the first loose .msg file needs it
         self.search_rows = None  # {id: row of the search table}, read when first needed
 
     def note_damage(self, m, problems):
@@ -166,7 +205,33 @@ class Importer:
         """The usual id. Something with nothing to tell it apart gets one from its position in the file."""
         if m.place:
             return hashlib.sha256(f"damaged:{self.digest}:{m.place}".encode("utf-8", "replace")).hexdigest()[:32]
-        return self.distinct(m, msg_id_for(m))
+        mid = self.distinct(m, msg_id_for(m))
+        return self.copy_of(m, mid) if m.loose else mid
+
+    def copy_of(self, m, mid: str) -> str:
+        """The id of the same email from another file. A loose .msg file often lacks the message id that a .pst file has, so
+        it is recognised by its subject, time, sender and text. Otherwise mid."""
+        if self.by_subject is None:
+            self.by_subject = {}
+            for sql, gone in (("SELECT id, subject, date FROM messages", False), ("SELECT id, subject, date FROM deleted WHERE subject IS NOT NULL", True)):
+                for r in self.con.execute(sql):
+                    self.by_subject.setdefault(r[1], []).append((r[0], r[2], gone))
+        if mid not in self.deleted and self.page_of(mid) is None:
+            for other, date, gone in self.by_subject.get(m.subject, []):
+                if _same_moment(m.date, date) and (gone or self._same_email(m, other)):
+                    return other
+            self.by_subject.setdefault(m.subject, []).append((mid, m.date, False))
+        return mid
+
+    def _same_email(self, m, mid: str) -> bool:
+        sql = "SELECT sender_name, sender_email, body FROM messages WHERE id=?"
+        r = next((g[0] for g in self.group if g[0]["id"] == mid), None) or self.con.execute(sql, (mid,)).fetchone()
+        if r is None or not _same_text(m.body, r["body"]):
+            return False
+        if m.sender_email and r["sender_email"]:
+            return m.sender_email == r["sender_email"] or set(_words(m.sender_name)) == set(_words(r["sender_name"])) != set()
+        a, b = (set(_words(x)) for x in (m.sender_name, r["sender_name"]))
+        return not a or not b or a <= b or b <= a
 
     def distinct(self, m, mid: str) -> str:
         """mid, or another id when mid belongs to a different email. Every meeting of a series has the same message id, but each
@@ -266,6 +331,8 @@ class Importer:
             record["web_links"] = links
         if m.problems:
             record["problems"] = m.problems
+        if m.date_approximate:
+            record["date_approximate"] = True
         if parent:
             record.update(attached_only=True, attached_to=[{"id": parent["id"], "name": parent["subject"] or "(no subject)", "path": parent["path"]}])
         self.pages[mid] = page = readable.readable_path(record)  # known before the attached emails are saved: they link back to it
@@ -297,7 +364,7 @@ class Importer:
         is the same picture in another quality, so it is not added."""
         have, out = self._saved(mid), {}
         out["files"] = [a for a in m.attachments if a.data and not a.embedded and not a.link and sha256_bytes(a.data) not in have["files"]
-                        and not (a.name.lower() in have["names"] and _IMAGE.search(a.name))]
+                        and not (a.name.lower() in have["names"] and (a.pasted or _IMAGE.search(a.name)))]
         out["links"] = [x for x in _web_links(m) if x["url"] not in have["links"]]
         inner = [(self.attached_id(a.message, mid, n), a.message) for n, a in enumerate(m.attachments) if a.embedded and a.message is not None]
         inner = [x for x in inner if x[0] not in have["children"]]
@@ -427,7 +494,7 @@ class Importer:
 
 def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, force=False, display_name=None,
                should_stop=None, skip_folders=()) -> dict:
-    """Import one PST. A file whose content hash was already imported is refused unless force=True.
+    """Import one .pst file, one .msg file, or a folder of .msg files with its subfolders. A file whose content hash was already imported is refused unless force=True.
     Files are identified by content, so a renamed or copied PST is still recognised.
     progress(info) receives a dict: phase (hashing | counting | importing), plus counts for that phase.
     Files are saved in groups; a group enters the index only when all its files are on the store, so an import can be
@@ -435,18 +502,19 @@ def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, forc
     skip_folders: names of Outlook folders to leave out, with everything inside them."""
     report = progress or (lambda info: None)
     p = Path(pst_path)
-    size = p.stat().st_size
+    loose = is_loose(p)
+    size = source_size(p)
     report({"phase": "hashing", "bytes_done": 0, "bytes_total": size})
-    digest = file_sha256(p, lambda done: report({"phase": "hashing", "bytes_done": done, "bytes_total": size}))
+    digest = source_sha256(p, lambda done: report({"phase": "hashing", "bytes_done": done, "bytes_total": size}))
     prior = find_source(con, digest)
     if prior and not force:
         raise AlreadyIngested(prior)
     report({"phase": "counting"})
     try:
-        expected = count_messages(str(p))
+        expected = len(find_files(p)) if loose else count_messages(str(p))
     except Exception:  # a damaged folder tree: carry on without a total
         expected = 0
-    n = {k: 0 for k in ("total", "added", "duplicates", "completed", "skipped", "feeds", "deleted", "contacts_new", "contacts_merged", "contacts_same", "contacts_blank")}
+    n = {k: 0 for k in ("total", "added", "duplicates", "completed", "skipped", "feeds", "notices", "deleted", "contacts_new", "contacts_merged", "contacts_same", "contacts_blank")}
     now = dt.datetime.now().isoformat(timespec="seconds")
     db.begin(con)
     cur = con.execute("INSERT INTO sources(path, name, size, sha256, status, imported_at, total, added, duplicates, reader) "
@@ -475,7 +543,7 @@ def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, forc
         db.wait(con.commit)
 
     try:
-        for m in read_pst(str(p), skip_folders) if skip_folders else read_pst(str(p)):
+        for m in read_msg(p, skip_folders) if loose else read_pst(str(p), skip_folders) if skip_folders else read_pst(str(p)):
             if should_stop and should_stop():
                 stopped = True
                 break
@@ -487,6 +555,8 @@ def ingest_pst(con, store: Store, pst_path, my_addresses=(), progress=None, forc
                     run.outdated.add(msg_id_for(m))
             elif m.is_left_out:
                 n["skipped"] += 1
+            elif m.is_system_notice:
+                n["notices"] += 1
             elif m.contact is not None:
                 n["contacts_" + run.save_contact(m)] += 1
                 if in_index(msg_id_for(m)):
@@ -575,12 +645,12 @@ def check_files(con, paths, progress=None):
     for i, p in enumerate(paths):
         p = Path(p)
         try:
-            d = file_sha256(p)
+            d, size = source_sha256(p), source_size(p)
         except OSError as e:
             out.append({"name": p.name, "path": str(p), "error": str(e)}); continue
         prior = find_source(con, d)
         older = None if prior else con.execute("SELECT name FROM sources WHERE sha256=? AND status='complete' LIMIT 1", (d,)).fetchone()
-        out.append({"name": p.name, "path": str(p), "size": p.stat().st_size, "sha256": d,
+        out.append({"name": p.name, "path": str(p), "size": size, "sha256": d,
                     "already_ingested": bool(prior), "import_again": bool(older),
                     "ingested_as": prior["name"] if prior else None,
                     "ingested_at": prior["imported_at"] if prior else None})
@@ -653,10 +723,10 @@ def index_record(con, r: dict, rel_path: str, source_id=None, readable_path: str
     # Removing an old search entry reads the whole search table, so it is only done when there is one to remove.
     known = con.execute("SELECT 1 FROM messages WHERE id=?", (r["id"],)).fetchone()
     con.execute("INSERT OR REPLACE INTO messages(id,message_id,subject,sender_name,sender_email,date,folder,body,"
-                "has_attachments,is_mine,source_id,rel_path,readable_path,body_html,attached_only) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "has_attachments,is_mine,source_id,rel_path,readable_path,body_html,attached_only,date_approximate) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (r["id"], r["message_id"], r["subject"], r["sender_name"], r["sender_email"], r["date"], r["folder"],
                  r["body"], _has_attachments(r), r.get("is_mine", 0), source_id, rel_path, readable_path, r.get("body_html", ""),
-                 int(bool(r.get("attached_only")))))
+                 int(bool(r.get("attached_only"))), int(bool(r.get("date_approximate")))))
     index_links(con, r)
     index_extras(con, r)
     if known:

@@ -93,7 +93,7 @@ def test_localfs_lists_folders_and_pst(client, tmp_path):
     (tmp_path / "Mail").mkdir()
     (tmp_path / "a.pst").write_bytes(b"x")
     (tmp_path / "b.txt").write_bytes(b"x")
-    j = client.get("/api/localfs", params={"path": str(tmp_path), "files_ext": "pst"}).json()
+    j = client.get("/api/localfs", params={"path": str(tmp_path), "files_ext": "mail"}).json()
     assert [f["name"] for f in j["folders"]] == ["Mail"] and [f["name"] for f in j["files"]] == ["a.pst"]
     assert client.get("/api/localfs", params={"path": str(tmp_path)}).json()["files"] == []
     assert client.get("/api/localfs", params={"path": str(tmp_path / "nope")}).status_code == 400

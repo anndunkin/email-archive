@@ -7,7 +7,7 @@ from .api import create_app
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="emailarchive", description="Searchable archive for email from .pst files")
+    ap = argparse.ArgumentParser(prog="emailarchive", description="Searchable archive for email from .pst, .ost and .msg files")
     ap.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 for NAS/Docker (requires EMAILARCHIVE_TOKEN)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-browser", action="store_true", help="start the server only (no window, no browser)")

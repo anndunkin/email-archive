@@ -2,6 +2,7 @@
 import email.utils
 import html
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from email.parser import BytesHeaderParser
 from email.policy import default as default_policy
@@ -23,6 +24,7 @@ class RawAttachment:
     content_id: str = ""  # for inline images referenced as cid: in the HTML body
     embedded: bool = False  # an attached email or other Outlook item, not a file
     message: Optional["RawMessage"] = None  # that item, when it could be read
+    pasted: bool = False  # an object from a loose .msg file, put together again: not byte for byte what a .pst file has
     link: str = ""  # address of a file that was kept online (OneDrive, SharePoint): only the link was in the email
 
 
@@ -43,6 +45,8 @@ class RawMessage:
     message_class: str = ""  # Outlook item type, such as IPM.Note or IPM.Appointment
     contact: Optional[dict] = None  # details of a contact or contact group (see outlook_contacts)
     problems: List[str] = field(default_factory=list)  # parts of a damaged item that could not be read
+    loose: bool = False  # read from a .msg file
+    date_approximate: bool = False  # the email has no date of its own; this is when its file was made
     place: str = ""  # position in the file, set only when nothing else tells this item apart
 
     @property
@@ -55,6 +59,12 @@ class RawMessage:
         own = self.subject.startswith("Synchronization Log:") or \
             self.subject.strip() == "Modification Resolution" and "sync issues" in self.folder.lower().split("/")
         return own and not self.message_id and not self.sender_email
+
+    @property
+    def is_system_notice(self) -> bool:
+        """A notice that an email could not be delivered or that the mailbox is full, saved as a loose file."""
+        cls = self.message_class.upper()
+        return self.loose and (cls.startswith("REPORT.") and cls.endswith(".NDR") or cls == "IPM.NOTE.STORAGEQUOTAWARNING")
 
     @property
     def is_left_out(self) -> bool:
@@ -195,7 +205,7 @@ def _attachments(m, calendar: bool = False, folder: str = "", depth: int = 0, pr
         except Exception as exc:
             problems.append(f"attachment {name}: {exc}")
             continue
-        out.append(RawAttachment(with_extension(name, data), data, content_id=cid.strip()))
+        out.append(RawAttachment(with_extension(name, data), data, content_id=cid.strip(), pasted=method == 6 and getattr(m, "loose", False)))
         inside = ole.extract(name, data) if out[-1].data[:8] == ole.SIGNATURE and (method == 6 or out[-1].name == name) else None
         if inside:  # a pasted picture or document: the original stays, next to a file that opens normally
             out.append(RawAttachment(*inside))
@@ -213,8 +223,17 @@ def _voice_note(m, subject: str) -> list:
     return []
 
 
+def _is_cut_off(body: str, full: str) -> bool:
+    """True when body is only the start of full: Outlook shows the first 255 characters of some signed emails. The two are
+    written differently (links, dashes, lines), so their words are compared."""
+    a, b = (re.findall(r"[^\W_]+", x.lower()) for x in (body, full))
+    a = a[:-1]  # the last word can be cut off as well
+    return len(body) <= 256 and len(b) > len(a) + 1 and sum((Counter(a) & Counter(b)).values()) >= 0.9 * len(a) > 0
+
+
 def _convert(m, folder: str, depth: int = 0) -> RawMessage:
     """Read one item. A damaged part is noted in problems, and the rest of the item is still kept."""
+    loose = getattr(m, "loose", False)  # a .msg file
     problems = []
 
     def get(what, fn, default=None):
@@ -258,10 +277,10 @@ def _convert(m, folder: str, depth: int = 0) -> RawMessage:
     recs = get("recipients", lambda: _recipients(m), [])
     cls = get("item type", lambda: _message_class(m), "")
     subject = get("subject", lambda: m.subject) or ""
-    if not s_email and (depth or problems):  # an attached email has no internet headers; its sender is a property
+    if not s_email and (depth or problems or loose):  # an attached email has no internet headers; its sender is a property
         s_email = get("sender", lambda: _sender_address(m), "")
     message_id = hdr("Message-ID").strip()
-    if not message_id and depth:
+    if not message_id and (depth or loose):
         message_id = get("message id", lambda: _own_message_id(m), "")
     if not recs and headers:
         for kind in ("to", "cc"):
@@ -276,15 +295,16 @@ def _convert(m, folder: str, depth: int = 0) -> RawMessage:
         content = signed.read(a.data)
         if content is None:
             continue
-        if not body.strip():
-            body, fmt = (content.text, "plain") if content.text.strip() else (html_to_text(content.html), "html")
+        full, kind = (content.text, "plain") if content.text.strip() else (html_to_text(content.html), "html")
+        if not body.strip() or _is_cut_off(body, full):
+            body, fmt = full, kind
             html_text = html_text or content.html
         atts += [RawAttachment(with_extension(n, d), d, content_id=c) for n, d, c in content.files if not any(d == x.data for x in atts)]
     return RawMessage(folder=folder, subject=subject, sender_name=s_name,
                       sender_email=s_email.lower(), date=date,
                       message_id=message_id, recipients=recs,
                       body=body, body_format=fmt, body_html=html_text, body_rtf=rtf_src, message_class=cls,
-                      attachments=atts, contact=contact, problems=problems)
+                      attachments=atts, contact=contact, problems=problems, loose=loose)
 
 
 def count_messages(path: str) -> int:

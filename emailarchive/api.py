@@ -6,7 +6,7 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, addressbook, cleanup, contacts, db, files, ingest, readable, search as search_mod, style, ugos, update, webdav
+from . import __version__, addressbook, cleanup, contacts, db, files, ingest, msg_reader, readable, search as search_mod, style, ugos, update, webdav
 from .backends import BackendError, LocalBackend, ReauthRequired
 from .config import Config
 from .store import Store, StoreError, safe_filename
@@ -17,6 +17,16 @@ CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src '
 
 UNSAFE_TO_OPEN = set("""exe com bat cmd msi msp scr ps1 psm1 vbs vbe js jse wsf wsh hta jar lnk reg dll cpl msc pif
 appx msix docm xlsm pptm dotm xlam html htm xhtml svg mht mhtml url scf gadget application chm""".split())
+
+
+MAIL_FILES = (".pst", ".ost", ".msg")
+
+
+def has_loose_mail(folder: Path) -> bool:
+    try:
+        return bool(msg_reader.find_files(folder))
+    except OSError as exc:
+        raise HTTPException(400, f"Cannot read every folder in there: {exc.filename or folder}: {exc.strerror or exc}")
 
 
 def open_file(path: str):
@@ -32,8 +42,8 @@ def open_folder() -> Path:
     return Path(tempfile.gettempdir()) / "EmailArchive-open"
 
 
-def list_local(path: str, with_pst: bool = False) -> dict:
-    """Subfolders (and .pst files) of a local or network folder. An empty path lists the drives."""
+def list_local(path: str, with_mail: bool = False) -> dict:
+    """Subfolders (and mail files) of a local or network folder. An empty path lists the drives."""
     if not path:
         if os.name == "nt":
             drives = [f"{c}:\\" for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if os.path.exists(f"{c}:\\")]
@@ -52,7 +62,7 @@ def list_local(path: str, with_pst: bool = False) -> dict:
         try:
             if e.is_dir():
                 folders.append({"name": e.name, "path": str(Path(e.path))})
-            elif with_pst and e.name.lower().endswith(".pst"):
+            elif with_mail and e.name.lower().endswith(MAIL_FILES):
                 found.append({"name": e.name, "path": str(Path(e.path))})
         except OSError:
             continue
@@ -296,16 +306,18 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
     @app.post("/api/ingest/path")
     def ingest_path(body: dict):
         p = Path(str(body.get("path", "")))
-        if p.suffix.lower() != ".pst" or not p.is_file():
-            raise HTTPException(400, "Path must be an existing .pst file")
+        if not str(p.name) or not (p.is_file() and p.suffix.lower() in MAIL_FILES or p.is_dir()):
+            raise HTTPException(400, "Path must be an existing .pst, .ost or .msg file, or a folder of .msg files")
+        if p.is_dir() and not has_loose_mail(p):
+            raise HTTPException(400, "There are no .msg files in that folder. To import a .pst file, pick the file itself.")
         return start(p, force=body.get("force") is True)
 
     @app.post("/api/ingest/upload")
     async def ingest_upload(file: UploadFile, force: bool = False):
-        if not (file.filename or "").lower().endswith(".pst"):
-            raise HTTPException(400, "Only .pst files are accepted")
+        if not (file.filename or "").lower().endswith(MAIL_FILES):
+            raise HTTPException(400, "Only .pst, .ost and .msg files are accepted")
         tmp = Path(tempfile.mkdtemp(prefix="ea_"))
-        dest = tmp / "upload.pst"
+        dest = tmp / ("upload" + file.filename[-4:].lower())
         with open(dest, "wb") as out:
             while chunk := await file.read(1 << 20):
                 out.write(chunk)
@@ -389,14 +401,16 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
 
     @app.post("/api/sources/check")
     def check_sources(body: dict):
-        """Check a .pst file, or every .pst in a folder, against the files already ingested."""
+        """Check a mail file, every .pst and .ost in a folder, or a folder of .msg files, against the files already ingested."""
         p = Path(str(body.get("path", "")))
         if p.is_dir():
-            paths = sorted(x for x in p.iterdir() if x.suffix.lower() == ".pst" and x.is_file())
-        elif p.suffix.lower() == ".pst" and p.is_file():
+            paths = sorted(x for x in p.iterdir() if x.suffix.lower() in (".pst", ".ost") and x.is_file())
+            if not paths and has_loose_mail(p):
+                paths = [p]
+        elif p.suffix.lower() in MAIL_FILES and p.is_file():
             paths = [p]
         else:
-            raise HTTPException(400, "Path must be a .pst file or a folder")
+            raise HTTPException(400, "Path must be a .pst, .ost or .msg file, or a folder")
         job_id = secrets.token_hex(6)
         jobs[job_id] = {"status": "checking", "processed": 0, "total": len(paths)}
 
@@ -441,7 +455,7 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
         rec = [dict(r) for r in con.execute("SELECT kind, name, email FROM recipients WHERE msg_id=?", (msg_id,))]
         att = [dict(r) for r in con.execute("SELECT orig_name, rel_path, size, sha256 FROM attachments WHERE msg_id=?", (msg_id,))]
         return {k: row[k] for k in ("id", "message_id", "subject", "sender_name", "sender_email", "date", "folder", "body", "readable_path")} | \
-               {"recipients": rec, "attachments": att, "attached_only": bool(row["attached_only"]),
+               {"recipients": rec, "attachments": att, "date_approximate": bool(row["date_approximate"]), "attached_only": bool(row["attached_only"]),
                 "links": [dict(r) for r in con.execute("SELECT name, url FROM web_links WHERE msg_id=? ORDER BY pos", (msg_id,))],
                 "attached_emails": [dict(r) for r in con.execute(
                     "SELECT m.id, a.name, m.subject, m.date FROM attached_emails a JOIN messages m ON m.id=a.child_id WHERE a.parent_id=? ORDER BY a.pos", (msg_id,))],
@@ -456,7 +470,7 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
         row = con.execute("SELECT * FROM messages WHERE id=?", (msg_id,)).fetchone()
         if not row:
             raise HTTPException(404, "Not found")
-        rec = {k: row[k] for k in ("id", "subject", "sender_name", "sender_email", "date", "folder", "body", "body_html")}
+        rec = {k: row[k] for k in ("id", "subject", "sender_name", "sender_email", "date", "date_approximate", "folder", "body", "body_html")}
         rec["body_html"] = rec["body_html"] or ""
         rec["recipients"] = [dict(r) for r in con.execute("SELECT kind, name, email FROM recipients WHERE msg_id=?", (msg_id,))]
         rec["attachments"] = [dict(r) for r in con.execute("SELECT orig_name, rel_path, size FROM attachments WHERE msg_id=?", (msg_id,))]
@@ -493,9 +507,9 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
 
     @app.get("/api/localfs")
     def localfs(path: str = "", files_ext: str = ""):
-        """Folders (and optionally .pst files) on this computer or reachable network shares, for the in-app picker.
+        """Folders (and optionally mail files) on this computer or reachable network shares, for the in-app picker.
         Folder names only; no file contents are read."""
-        return list_local(path, files_ext == "pst")
+        return list_local(path, files_ext == "mail")
 
     @app.get("/api/attachments/download")
     def download(path: str, con=Depends(get_con)):

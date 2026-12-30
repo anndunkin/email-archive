@@ -20,7 +20,7 @@ class PickerApi:
         return str(res[0]) if res else ""
 
     def pick_file(self):
-        return self._dialog("OPEN", file_types=("Outlook data files (*.pst)", "All files (*.*)"))
+        return self._dialog("OPEN", file_types=("Outlook files (*.pst;*.ost;*.msg)", "All files (*.*)"))
 
     def pick_folder(self):
         return self._dialog("FOLDER")

@@ -27,9 +27,24 @@ def is_rtf(data) -> bool:
     return bool(data) and data.lstrip()[:5] == b"{\\rtf"
 
 
+def rtf_to_html(data: bytes) -> str:
+    """The page that Outlook packed into this RTF, or nothing when it was not made from a page."""
+    if not is_rtf(data) or b"\\fromhtml" not in data[:2000]:
+        return ""
+    return _read(data, True)
+
+
 def rtf_to_text(data: bytes) -> str:
     if not is_rtf(data):
         return ""
+    result = _read(data)
+    if b"\\fromhtml" in data[:2000]:
+        result = html_to_text(result)
+    return re.sub(r"\n{3,}", "\n\n", result).strip()
+
+
+def _read(data: bytes, symbols: bool = False) -> str:
+    """symbols: also give the characters that RTF writes as words, such as curly quotes, when the text is a page."""
     from_html = b"\\fromhtml" in data[:2000]
     cp = "cp1252"
     m = re.search(rb"\\ansicpg(\d+)", data[:2000])
@@ -84,7 +99,7 @@ def rtf_to_text(data: bytes) -> str:
                 continue
             if s in ("{", "}", "\\"):
                 emit(s)
-            elif s in SYMBOLS and not from_html:
+            elif s in SYMBOLS and (symbols or not from_html):
                 emit(SYMBOLS[s])
             elif s == "-":
                 pass
@@ -108,7 +123,7 @@ def rtf_to_text(data: bytes) -> str:
                 n = n + 65536 if n < 0 else n
                 emit(chr(n) if 0 <= n <= 0x10FFFF and not 0xD800 <= n <= 0xDFFF else "\ufffd")
                 skip_next = uc
-            elif w in SYMBOLS and not from_html:
+            elif w in SYMBOLS and (symbols or not from_html):
                 emit(SYMBOLS[w])
         elif text is not None:
             t = text
@@ -118,7 +133,4 @@ def rtf_to_text(data: bytes) -> str:
             if t and not skip and not (from_html and htmlrtf and not htmltag):
                 emit(_decode(t.replace(b"\r", b"").replace(b"\n", b"") if not from_html else t.replace(b"\r", b""), cp))
     flush_bytes()
-    result = "".join(out)
-    if from_html:
-        result = html_to_text(result)
-    return re.sub(r"\n{3,}", "\n\n", result).strip()
+    return "".join(out)

@@ -236,7 +236,7 @@ function describeJob(j) {
     else lines.push(`${label}: ${n(j.processed)} messages`);
     if (j.phase === "importing") lines.push(`New ${n(j.added)}, duplicates ${n(j.duplicates)}, attachments saved ${n(j.attachments)}, emails attached to emails ${n(j.attached_emails)}`,
       `Contacts: new ${n(j.contacts_new)}, added to an existing contact ${n(j.contacts_merged)}, already there ${n(j.contacts_same)}, empty ${n(j.contacts_blank)}`,
-      `Skipped: calendar entries, tasks and Outlook logs ${n(j.skipped)}, news feeds and left-out folders ${n(j.feeds)}, deleted earlier ${n(j.deleted)}` + (j.damaged ? `. Damaged items: ${n(j.damaged)}` : ""));
+      `Skipped: calendar entries, tasks and Outlook logs ${n(j.skipped)}, news feeds and left-out folders ${n(j.feeds)}, delivery failure and mailbox-full notices ${n(j.notices)}, deleted earlier ${n(j.deleted)}` + (j.damaged ? `. Damaged items: ${n(j.damaged)}` : ""));
     if (j.folder) lines.push("Folder: " + j.folder);
     if (j.stop && j.status !== "stopped") lines.push("Stopping after the emails being saved now...");
     else if (j.seconds_left != null) lines.push(`Elapsed ${fmtTime(j.elapsed)}, about ${fmtLeft(j.seconds_left)} left`);
@@ -251,7 +251,7 @@ function describeResult(r) {
   const n = v => Number(v || 0).toLocaleString();
   return [`Finished. ${n(r.total)} items read.`, `Emails: ${n(r.added)} new, ${n(r.duplicates)} already in the archive, ${n(r.attached_emails)} found attached to other emails.`, r.completed ? `Emails already in the archive that were missing something, now completed: ${n(r.completed)}.` : "",
     `Attachments saved: ${n(r.attachments)}.`, `Contacts: ${n(r.contacts_new)} new, ${n(r.contacts_merged)} added to an existing contact, ${n(r.contacts_same)} already there, ${n(r.contacts_blank)} empty.`,
-    `Skipped: ${n(r.skipped)} calendar entries, tasks and Outlook logs, ${n(r.feeds)} from news feeds and left-out folders, ${n(r.deleted)} deleted earlier.`, r.damaged ? `Damaged: ${n(r.damaged)}. See the list below for details.` : ""];
+    `Skipped: ${n(r.skipped)} calendar entries, tasks and Outlook logs, ${n(r.feeds)} from news feeds and left-out folders, ${n(r.notices)} delivery failure and mailbox-full notices, ${n(r.deleted)} deleted earlier.`, r.damaged ? `Damaged: ${n(r.damaged)}. See the list below for details.` : ""];
 }
 async function runJob(r, onDone) {
   const st = $("#jobstatus"), bar = $("#jobbar");
@@ -360,7 +360,7 @@ connectAtStartup().catch(x => alert("Startup problem: " + x.message));
 
 // Native window only: Browse buttons use the system file dialogs.
 function enableNative() {
-  $("#upform").hidden = true;  // uploading copies the whole .pst to this computer's disk first; Browse reads it in place
+  $("#upform").hidden = true;  // uploading copies the whole file to this computer's disk first; Browse reads it in place
   document.querySelectorAll("button.native").forEach(b => {
     b.hidden = false;
     b.onclick = async () => {
@@ -390,7 +390,7 @@ function netDialog(mode, start) {
     const done = v => { d.close(); res(v); };
     async function go(path) {
       try {
-        const j = await api("/api/localfs?" + new URLSearchParams({path, files_ext: mode === "pst" ? "pst" : ""}));
+        const j = await api("/api/localfs?" + new URLSearchParams({path, files_ext: mode === "mail" ? "mail" : ""}));
         cur = j.path; inp.value = j.path; msg.textContent = "";
         list.replaceChildren();
         if (j.path) list.append(el("li", {textContent: "⬆ Up", onclick: () => go(j.parent || "")}));
@@ -399,10 +399,10 @@ function netDialog(mode, start) {
         if (!j.folders.length && !j.files.length) list.append(el("li", {textContent: "(empty)"}));
       } catch (x) { msg.textContent = x.message; }
     }
-    const d = el("dialog", {}, el("p", {textContent: mode === "pst" ? "Pick a .pst file. Type a network path such as \\\\nas\\share and press Go." : "Pick a folder. Type a network path such as \\\\nas\\share and press Go."}),
+    const d = el("dialog", {}, el("p", {textContent: mode === "mail" ? "Pick a .pst, .ost or .msg file, or open a folder of .msg files and press Use this folder. Type a network path such as \\\\nas\\share and press Go." : "Pick a folder. Type a network path such as \\\\nas\\share and press Go."}),
       inp, el("button", {type: "button", textContent: "Go", onclick: () => go(inp.value.trim())}), msg, list,
       el("div", {className: "row"}, el("button", {type: "button", textContent: "Cancel", onclick: () => done(null)}),
-        ...(mode === "folder" ? [el("button", {type: "button", textContent: "Use this folder", onclick: () => { if (cur) done(cur); }})] : [])));
+        ...(mode === "folder" || mode === "mail" ? [el("button", {type: "button", textContent: "Use this folder", onclick: () => { if (cur) done(cur); }})] : [])));
     inp.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); go(inp.value.trim()); } });
     document.body.append(d); d.addEventListener("close", () => d.remove()); d.showModal();
     go(start || "");

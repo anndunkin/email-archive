@@ -6,10 +6,21 @@ import struct
 SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _END = 0xFFFFFFFA  # sector numbers from here on are markers, not sectors
 MAX_OUTPUT = 500_000_000
+MAX_NESTING = 60
+
+
+class Storage(dict):
+    """A folder inside a compound file: {name: bytes or Storage}."""
+    clsid = b"\0" * 16
 
 
 def _root_streams(data: bytes) -> dict:
     """{name: bytes} of the streams directly in the root storage of a compound file."""
+    return {k: v for k, v in read_tree(data, False).items() if not isinstance(v, Storage)}
+
+
+def read_tree(data: bytes, deep: bool = True) -> Storage:
+    """Everything in a compound file. deep=False leaves out what is inside the folders."""
     if data[:8] != SIGNATURE or len(data) < 512:
         raise ValueError("not a compound file")
     shift, mini_shift = struct.unpack_from("<HH", data, 30)
@@ -61,23 +72,101 @@ def _root_streams(data: bytes) -> dict:
     mini_raw = chain(first_mini, fat, sector, max(n_mini, 1))
     mini_fat = struct.unpack(f"<{len(mini_raw) // 4}I", mini_raw[:len(mini_raw) // 4 * 4])
 
-    out, todo, visited = {}, [entries[0][4]], set()
+    root, visited = Storage(), set()
+    todo = [(root, entries[0][4], 0)]
     while todo:
-        n = todo.pop()
+        folder, n, depth = todo.pop()
         if n >= len(entries) or n in visited:
             continue
         visited.add(n)
-        name, kind, left, right, _, start, total = entries[n]
-        todo += [left, right]
+        name, kind, left, right, child, start, total = entries[n]
+        todo += [(folder, left, depth), (folder, right, depth)]
+        if kind == 1:
+            folder[name] = inner = Storage()
+            inner.clsid = directory[n * 128 + 80:n * 128 + 96]
+            if deep and depth < MAX_NESTING:
+                todo.append((inner, child, depth + 1))
+            continue
         if kind != 2 or total > len(data):
             continue
         if total < cutoff:
             raw = chain(start, mini_fat, lambda k: mini_data[k * 64:k * 64 + 64], len(mini_fat))
         else:
             raw = chain(start, fat, sector, count)
-        out[name] = raw[:total]
-    return out
+        folder[name] = raw[:total]
+    return root
 
+
+def write_tree(root: Storage) -> bytes:
+    """A compound file with the content of root. An object pasted into a loose .msg file is a folder inside that file;
+    this makes it a file of its own again."""
+    free, end = 0xFFFFFFFF, 0xFFFFFFFE
+    rows, streams = [["Root Entry", 5, free, free, free, root.clsid, end, 0]], []
+
+    def add(folder) -> int:
+        names = sorted(folder, key=lambda n: (len(n.encode("utf-16-le")), n.upper()))
+        first = len(rows)
+        for name in names:
+            v = folder[name]
+            inner = isinstance(v, Storage)
+            rows.append([name, 1 if inner else 2, free, free, free, v.clsid if inner else bytes(16), 0 if inner else end, 0 if inner else len(v)])
+            if not inner:
+                streams.append((len(rows) - 1, v))
+        for i, name in enumerate(names):
+            if isinstance(folder[name], Storage):
+                rows[first + i][4] = add(folder[name])
+
+        def balance(low, high):  # the names form a search tree
+            if low >= high:
+                return free
+            mid = (low + high) // 2
+            rows[first + mid][2], rows[first + mid][3] = balance(low, mid), balance(mid + 1, high)
+            return first + mid
+        return balance(0, len(names))
+    rows[0][4] = add(root)
+
+    fat, body, mini, mini_fat = [], bytearray(), bytearray(), []
+
+    def place(raw) -> int:
+        if not raw:
+            return end
+        first, n = len(fat), -(-len(raw) // 512)
+        fat.extend([*range(first + 1, first + n), end])
+        body.extend(bytes(raw).ljust(n * 512, b"\0"))
+        return first
+    for i, raw in streams:
+        if len(raw) >= 4096:
+            rows[i][6] = place(raw)
+        elif raw:
+            first, n = len(mini_fat), -(-len(raw) // 64)
+            mini_fat.extend([*range(first + 1, first + n), end])
+            mini.extend(raw.ljust(n * 64, b"\0"))
+            rows[i][6] = first
+    rows[0][6], rows[0][7] = place(mini), len(mini)
+    raw = struct.pack(f"<{len(mini_fat)}I", *mini_fat)
+    first_mini, n_mini = place(raw.ljust(-(-len(raw) // 512) * 512, b"\xff")), -(-len(raw) // 512)
+    directory = b"".join(name.encode("utf-16-le")[:62].ljust(64, b"\0") + struct.pack("<HBBIII", min(len(name.encode("utf-16-le")), 62) + 2, kind, 1, left, right, child)
+                         + clsid + bytes(20) + struct.pack("<IQ", start, size) for name, kind, left, right, child, clsid, start, size in rows)
+    blank = bytes(66) + b"\0\0" + struct.pack("<III", free, free, free) + bytes(48)
+    first_dir = place(directory + blank * (-len(rows) % 4))
+    n_fat = n_difat = 0
+    while True:
+        need = -(-(len(fat) + n_fat + n_difat) // 128)
+        more = max(0, -(-(need - 109) // 127))
+        if (need, more) == (n_fat, n_difat):
+            break
+        n_fat, n_difat = need, more
+    at = len(fat)
+    numbers = [*range(at, at + n_fat)]
+    fat += [0xFFFFFFFD] * n_fat + [0xFFFFFFFC] * n_difat
+    fat += [free] * (n_fat * 128 - len(fat))
+    body += struct.pack(f"<{len(fat)}I", *fat)
+    for i in range(n_difat):
+        part = numbers[109 + i * 127:109 + (i + 1) * 127]
+        body += struct.pack("<128I", *part, *[free] * (127 - len(part)), at + n_fat + i + 1 if i + 1 < n_difat else end)
+    head = SIGNATURE + bytes(16) + struct.pack("<HHHHH6xIIIIIIIIII", 0x3E, 3, 0xFFFE, 9, 6, 0, n_fat, first_dir, 0, 4096, first_mini, n_mini,
+                                               at + n_fat if n_difat else end, n_difat, numbers[0])
+    return head[:76] + struct.pack("<109I", *numbers[:109], *[free] * (109 - len(numbers[:109]))) + bytes(body)
 
 def dib_to_bmp(dib: bytes) -> bytes:
     """A picture as Windows keeps it in memory, as a normal .bmp file. Empty when it is not one."""

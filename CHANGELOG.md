@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.4.0
+
+### Added
+- Import of Outlook `.msg` files: a single file, or a folder with everything in its subfolders as one import. Folder names are kept. Formatting, attachments, attached emails and pasted objects are saved as they are from a `.pst` file.
+- Import of offline Outlook mailboxes (`.ost` files), in the same way as `.pst` files.
+- An email in a `.msg` file that is already in the archive is recognized by its message ID, or by its subject, time, sender and text when it has none.
+- An email without any date gets the date of its file, shown as approximate.
+- Non-delivery reports and mailbox-full notices among `.msg` files are left out, and counted.
+
+### Fixed
+- Signed emails for which Outlook shows only the first 255 characters are saved with their full text.
+
 ## 1.3.1
 
 ### Added

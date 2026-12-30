@@ -12,7 +12,8 @@ CREATE TABLE IF NOT EXISTS messages(
   message_id TEXT, subject TEXT, sender_name TEXT, sender_email TEXT,
   date TEXT, folder TEXT, body TEXT, has_attachments INTEGER DEFAULT 0,
   is_mine INTEGER DEFAULT 0, source_id INTEGER, rel_path TEXT, readable_path TEXT, body_html TEXT,
-  attached_only INTEGER DEFAULT 0);  -- 1 = known only as an attachment of another email
+  attached_only INTEGER DEFAULT 0,  -- 1 = known only as an attachment of another email
+  date_approximate INTEGER DEFAULT 0);  -- 1 = the email had no date, this is the date of its file
 CREATE INDEX IF NOT EXISTS idx_msg_date ON messages(date);
 CREATE TABLE IF NOT EXISTS recipients(msg_id TEXT, kind TEXT, name TEXT, email TEXT);
 CREATE INDEX IF NOT EXISTS idx_rec_msg ON recipients(msg_id);
@@ -106,7 +107,8 @@ def _prepare(con):
         if col not in cols:
             con.execute(f"ALTER TABLE sources ADD COLUMN {col} {typ}")  # nosec B608 - fixed column names
     mcols = {r[1] for r in con.execute("PRAGMA table_info(messages)")}
-    for col, typ in (("readable_path", "TEXT"), ("body_html", "TEXT"), ("attached_only", "INTEGER DEFAULT 0")):
+    for col, typ in (("readable_path", "TEXT"), ("body_html", "TEXT"), ("attached_only", "INTEGER DEFAULT 0"),
+                     ("date_approximate", "INTEGER DEFAULT 0")):
         if col not in mcols:
             con.execute(f"ALTER TABLE messages ADD COLUMN {col} {typ}")  # nosec B608 - fixed column names
     con.execute("CREATE INDEX IF NOT EXISTS idx_att_path ON attachments(rel_path)")

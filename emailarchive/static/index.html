@@ -18,16 +18,16 @@
  <div id="count"></div><div class="split"><ul id="results"></ul><article id="reader">Select a message.</article></div>
 </section>
 <section id="tab-import" hidden>
- <h2>Add a .pst file</h2>
- <p>Messages already in the archive are skipped. Attachments are saved with their original names.</p>
- <form id="pathform"><input id="pstpath" placeholder="Path to .pst (local, mapped drive, or \\nas\share\file.pst)" size="60"><button type="button" class="native" data-pick="file" data-target="pstpath" hidden>Browse…</button><button type="button" class="netpick" data-mode="pst" data-target="pstpath">Network…</button><button>Import from path</button></form>
- <form id="upform"><input type="file" id="pstfile" accept=".pst"><button>Upload and import</button></form>
- <label class="inline"><input type="checkbox" id="force"> Import again even if this exact file was already ingested</label>
+ <h2>Add email</h2>
+ <p>Pick a .pst, .ost or .msg file, or a folder of .msg files. Subfolders are included and their names are kept. Emails already in the archive are skipped. Attachments are saved with their original names.</p>
+ <form id="pathform"><input id="pstpath" placeholder="Path to a file or folder, such as \\nas\share\file.pst" size="60"><button type="button" class="native" data-pick="file" data-target="pstpath" hidden>File…</button><button type="button" class="native" data-pick="folder" data-target="pstpath" hidden>Folder…</button><button type="button" class="netpick" data-mode="mail" data-target="pstpath">Network…</button><button>Import from path</button></form>
+ <form id="upform"><input type="file" id="pstfile" accept=".pst,.ost,.msg"><button>Upload and import</button></form>
+ <label class="inline"><input type="checkbox" id="force"> Import again even if this exact file or folder was already ingested</label>
  <progress id="jobbar" max="100" value="0" hidden></progress> <button id="jobstop" type="button" hidden>Stop import</button>
  <pre id="jobstatus" aria-live="polite"></pre>
  <h2>Check before you hand over files</h2>
- <p>Enter a .pst file or a folder of .pst files to see which have already been ingested. Files are compared by content, so renamed copies are recognized.</p>
- <form id="checkform"><input id="checkpath" placeholder="File or folder path" size="60"><button type="button" class="native" data-pick="file" data-target="checkpath" hidden>File…</button><button type="button" class="native" data-pick="folder" data-target="checkpath" hidden>Folder…</button><button type="button" class="netpick" data-mode="pst" data-target="checkpath">Network…</button><button>Check</button></form>
+ <p>Enter a file, a folder of .pst or .ost files, or a folder of .msg files to see which have already been ingested. Files are compared by content, so renamed copies are recognized.</p>
+ <form id="checkform"><input id="checkpath" placeholder="File or folder path" size="60"><button type="button" class="native" data-pick="file" data-target="checkpath" hidden>File…</button><button type="button" class="native" data-pick="folder" data-target="checkpath" hidden>Folder…</button><button type="button" class="netpick" data-mode="mail" data-target="checkpath">Network…</button><button>Check</button></form>
  <table id="checktable"></table>
  <h2>Files already ingested</h2>
  <p id="againnote" class="notebox" hidden>Files marked "import again" were imported by an older version that saved less. Import the same file again to add what it left out, such as links to online files, pasted pictures and missing attachments. Emails already in the archive are not duplicated.</p>

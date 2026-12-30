@@ -77,7 +77,7 @@ def render_page(record: dict, link_prefix=None, links: bool = True) -> str:
             ("To", _people(record["recipients"], "to"))]
     if _people(record["recipients"], "cc"):
         rows.append(("Cc", _people(record["recipients"], "cc")))
-    rows += [("Date", record.get("date") or "unknown"), ("Folder", record.get("folder") or "/")]
+    rows += [("Date", (record.get("date") or "unknown") + (" (approximate)" if record.get("date_approximate") else "")), ("Folder", record.get("folder") or "/")]
     head = "".join(f"<div><b>{k}:</b> {e(v)}</div>" for k, v in rows[1:])
     att = ""
     if links and record.get("attachments"):  # the app shows its own clickable list above the message
