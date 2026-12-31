@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.2
+
+### Fixed
+- Names and addresses of recipients in Outlook files from before 2003 are read correctly. They were saved as unreadable characters. Import such a file again to correct the emails that are already in the archive; nothing is saved twice.
+
 ## 1.4.1
 
 ### Changed

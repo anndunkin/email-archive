@@ -90,6 +90,19 @@ def _text(b) -> str:
     return b.decode("utf-8", "replace")
 
 
+def _entry_text(e) -> str:
+    """Text of a property. Outlook files from before 2003 hold plain text (type 0x1E), later ones UTF-16."""
+    return _text(e.data).rstrip("\x00") if e.value_type == 0x1E else _u16(e.data)
+
+
+def was_misread(saved: str, real: str) -> bool:
+    """Versions before 1.4.2 read the plain text of old files as UTF-16, which turns "Ann" into other characters and can lose the last one."""
+    if not saved or saved == real:
+        return False
+    back = saved.rstrip("\ufffd\x00").encode("utf-16-le", "surrogatepass").decode("cp1252", "replace").rstrip("\x00")
+    return bool(back) and real.startswith(back) and len(real) - len(back) <= 1
+
+
 def _recipients(m) -> list:
     out = []
     rec = m.recipients
@@ -101,11 +114,11 @@ def _recipients(m) -> list:
         kind = "to"
         for e in rec.get_record_set(i).entries:
             if e.entry_type == 0x3001:
-                name = _u16(e.data)
+                name = _entry_text(e)
             elif e.entry_type == 0x39FE:
-                addr = _u16(e.data)
+                addr = _entry_text(e)
             elif e.entry_type == 0x3003 and not addr:
-                v = _u16(e.data)
+                v = _entry_text(e)
                 if "@" in v:
                     addr = v
             elif e.entry_type == 0x0C15 and e.data:

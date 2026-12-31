@@ -12,7 +12,7 @@ from . import contacts, db, extract, htmlclean, readable
 from .kinds import kind_of
 from .msg_reader import find_files, long_path, read_msg
 from .outlook_contacts import is_contact
-from .pst_reader import RawMessage, count_messages, is_calendar_or_task, read_pst
+from .pst_reader import RawMessage, count_messages, is_calendar_or_task, read_pst, was_misread
 from .store import Store, StoreError, sha256_bytes
 
 # What an import captures: 2 = 1.2.0, full contact details and attached emails; 3 = 1.3.0, pictures from pasted objects,
@@ -269,6 +269,7 @@ class Importer:
         if rough and not is_calendar_or_task(m.message_class):  # the same words can go to several people within a minute
             theirs = [x["name"] for x in r["recipients"]] if "recipients" in r.keys() else \
                 [x[0] for x in self.con.execute("SELECT name FROM recipients WHERE msg_id=?", (mid,))]
+            theirs = [next((x[1] for x in m.recipients if was_misread(name, x[1])), name) for name in theirs]
             if {" ".join(sorted(_words(x[1]))) for x in m.recipients} != {" ".join(sorted(_words(x))) for x in theirs}:
                 return False
         if not m.loose and is_calendar_or_task(m.message_class) != ("calendar" in (r["folder"] or "").lower().rsplit("/", 1)[-1]):
@@ -402,12 +403,13 @@ class Importer:
         if rec:
             return {"files": {a["sha256"] for a in rec["attachments"]}, "names": {a["orig_name"].lower() for a in rec["attachments"]},
                     "links": {x["url"] for x in rec.get("web_links", [])}, "children": {x["id"] for x in rec.get("attached_emails", [])},
-                    "body": rec["body"], "html": bool(rec.get("body_html")), "attached_only": bool(rec.get("attached_only"))}
+                    "people": [(x["name"], x["email"]) for x in rec["recipients"]], "body": rec["body"], "html": bool(rec.get("body_html")), "attached_only": bool(rec.get("attached_only"))}
         row = self.con.execute("SELECT body, length(body_html) AS html, attached_only FROM messages WHERE id=?", (mid,)).fetchone()
         files = self.con.execute("SELECT sha256, orig_name FROM attachments WHERE msg_id=?", (mid,)).fetchall()
         return {"files": {r[0] for r in files}, "names": {(r[1] or "").lower() for r in files},
                 "links": {r[0] for r in self.con.execute("SELECT url FROM web_links WHERE msg_id=?", (mid,))},
                 "children": {r[0] for r in self.con.execute("SELECT child_id FROM attached_emails WHERE parent_id=?", (mid,))},
+                "people": [tuple(r) for r in self.con.execute("SELECT name, email FROM recipients WHERE msg_id=? ORDER BY rowid", (mid,))],
                 "body": row["body"] or "", "html": bool(row["html"]), "attached_only": bool(row["attached_only"])}
 
     def gaps(self, m, mid: str, nested: bool = False) -> dict:
@@ -427,6 +429,8 @@ class Importer:
             out["text"] = (m.body, m.body_html, m.body_format)
         elif not have["html"] and m.body_html.strip() and _words(m.body) == _words(have["body"]):
             out["text"] = (have["body"], m.body_html, None)
+        if len(have["people"]) == len(m.recipients) and any(was_misread(a or "", b) for old, new in zip(have["people"], m.recipients) for a, b in zip(old, new[1:])):
+            out["recipients"] = m.recipients
         if have["attached_only"] and not nested:
             out["folder"] = m.folder
         return {k: v for k, v in out.items() if v or k == "folder"}
@@ -457,7 +461,7 @@ class Importer:
                     changed |= self.complete_existing(a.message, inner, nested=True)
         return changed
 
-    def amend(self, mid: str, m=None, files=(), links=(), attached=(), text=None, folder=None) -> bool:
+    def amend(self, mid: str, m=None, files=(), links=(), attached=(), text=None, folder=None, recipients=()) -> bool:
         """Add to an email that is already saved: its record, its page and (with commit) the index."""
         if mid in self.pages:
             self.commit()
@@ -483,6 +487,8 @@ class Importer:
                 record.pop("body_rtf", None)
             if markup.strip():
                 record["body_html"] = self.clean_html(markup, m.attachments if m else files)
+        if recipients:
+            record["recipients"] = [{"kind": k, "name": n, "email": e} for k, n, e in recipients]
         if folder is not None:
             record.pop("attached_only", None)
             record["folder"] = folder
@@ -752,6 +758,14 @@ def update_record(con, r: dict):
     """Everything of a completed email except its text."""
     con.execute("UPDATE messages SET folder=?, attached_only=?, has_attachments=?, body_html=? WHERE id=?",
                 (r["folder"], int(bool(r.get("attached_only"))), _has_attachments(r), r.get("body_html", ""), r["id"]))
+    before = [tuple(x) for x in con.execute("SELECT kind, name, email FROM recipients WHERE msg_id=? ORDER BY rowid", (r["id"],))]
+    after = [(x["kind"], x["name"], x["email"]) for x in r["recipients"]]
+    if before != after:
+        con.execute("DELETE FROM recipients WHERE msg_id=?", (r["id"],))
+        con.executemany("INSERT INTO recipients VALUES (?,?,?,?)", [(r["id"], *x) for x in after])
+        for _, name, addr in after:
+            if "@" in (addr or "") and addr not in {x[2] for x in before}:
+                add_address(con, addr, name, r["date"])
     index_files(con, r)
     index_links(con, r)
     index_extras(con, r)

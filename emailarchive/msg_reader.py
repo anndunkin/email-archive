@@ -101,7 +101,8 @@ class RecordSet:
         self.entries = [Entry(k, t, d) for k, (t, d) in self.fixed.items()]
         for k, (t, d) in self.streams.items():
             if isinstance(d, bytes):
-                self.entries.append(Entry(k, t, self.text(k).encode("utf-16-le", "surrogatepass") if t in (0x1E, 0x1F) else d))
+                text = t in (0x1E, 0x1F)
+                self.entries.append(Entry(k, 0x1F if text else t, self.text(k).encode("utf-16-le", "surrogatepass") if text else d))
 
     def number(self, key: int) -> int:
         return int.from_bytes(self.fixed.get(key, (0, b""))[1], "little")
