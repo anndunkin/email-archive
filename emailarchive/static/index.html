@@ -52,14 +52,10 @@
 </section>
 <section id="tab-settings" hidden>
  <h2>Settings</h2>
- <h3>Home network</h3>
- <label>Archive file location at home (local folder, drive, or NAS share)<input id="storeroot" size="60"><button type="button" class="native" data-pick="folder" data-target="storeroot" hidden>Browse…</button><button type="button" class="netpick" data-mode="folder" data-target="storeroot">Network…</button></label>
- <h3>Away, on your VPN (WebDAV, recommended)</h3>
- <label>WebDAV address of the NAS (https only)<input id="davurl" placeholder="https://192.168.1.50:5006/" size="60"></label>
- <label>WebDAV username (a limited account is best)<input id="davuser" size="30"></label>
- <label>Archive folder below that address<input id="davpath" placeholder="EmailArchive" size="40"></label>
- <label class="inline"><input type="checkbox" id="davtls"> My NAS uses a self-signed certificate (certificate is not checked)</label>
- <h3>Away from home, via UGREENlink (old method, to be removed)</h3>
+ <h3>NAS folder (at home, or anywhere with Tailscale)</h3>
+ <label>Archive file location (local folder, drive, or NAS share)<input id="storeroot" size="60"><button type="button" class="native" data-pick="folder" data-target="storeroot" hidden>Browse…</button><button type="button" class="netpick" data-mode="folder" data-target="storeroot">Network…</button></label>
+ <p class="note">Away from home, connect Tailscale on this computer and on the NAS. The same folder then works, so nothing needs to be changed here.</p>
+ <h3>Away from home, via UGREENlink (backup)</h3>
  <label>UGREENlink address<input id="remlink" placeholder="https://ug.link/yourid" size="60"></label>
  <label>NAS username (stored here; the password and one-time code are asked each time)<input id="remuser" size="30"></label>
  <label>Archive folder on the NAS, as shown in the UGOS Files app<input id="rempath" placeholder="/Shared/EmailArchive" size="60"></label>
@@ -68,10 +64,10 @@
  <label>My email addresses (one per line)<textarea id="myaddr" rows="4"></textarea></label>
  <h3>Leave out of the archive</h3>
  <label>Outlook folders that are never imported, with everything inside them (one name per line)<textarea id="skipfolders" rows="3"></textarea></label>
- <button id="removeskipped" type="button">Remove these folders from the archive…</button> <span id="removestatus" aria-live="polite"></span>
+ <button id="removeskipped" type="button" disabled>Remove these folders from the archive…</button> <span id="removestatus" aria-live="polite"></span>
 <p><span id="ndeleted"></span> <button id="forgetdeleted" type="button">Allow them to be imported again…</button></p>
  <p></p>
- <button id="savesettings">Save</button><p id="settingsmsg"></p>
+ <button id="savesettings" disabled>Save</button><p id="settingsmsg"></p>
  <p>Search index: <code id="indexpath"></code> (kept local for speed).</p>
  <p class="note">Changing the file location does not move existing files. Move the folder yourself, then point here and run Repair.</p>
 </section>

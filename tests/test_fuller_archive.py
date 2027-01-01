@@ -10,7 +10,7 @@ from email.message import EmailMessage
 import pytest
 
 from emailarchive import db, files, ingest, ole, search, signed, update
-from emailarchive.config import Config
+from emailarchive.config import OUTLOOK_RECORDS, Config
 from emailarchive.pst_reader import RawAttachment, RawMessage
 from .test_attached_emails import clean, mail, one, record, wrap
 from .test_contacts import box  # noqa: F401 - a fixture
@@ -280,7 +280,7 @@ def test_failed_tries_disappear_once_the_file_is_in(box):
 
 def test_system_access_is_added_to_the_saved_list_once(tmp_path):
     (tmp_path / "config.json").write_text(json.dumps({"skip_folders": ["RSS Feeds"]}))
-    assert Config(tmp_path).data["skip_folders"] == ["RSS Feeds", "System Access", "Dell Calendar"]
+    assert Config(tmp_path).data["skip_folders"] == ["RSS Feeds", "System Access", "Dell Calendar", *OUTLOOK_RECORDS]
     Config(tmp_path).update(skip_folders=["RSS Feeds"])
     assert Config(tmp_path).data["skip_folders"] == ["RSS Feeds"]
 

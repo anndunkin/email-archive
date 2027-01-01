@@ -2,7 +2,7 @@
 
 Searchable archive for old email held in Outlook `.pst`, `.ost` and `.msg` files. Python (FastAPI + SQLite FTS5) with a browser UI. Runs as a Windows desktop app or as a Docker service on a NAS. No PHP.
 
-**Current release: v1.4.2**
+**Current release: v1.4.3**
 
 ## How it stores data
 - Search index (`index.db`) and settings live locally (`%APPDATA%\EmailArchive`) for speed.
@@ -19,7 +19,7 @@ Searchable archive for old email held in Outlook `.pst`, `.ost` and `.msg` files
 - Single emails saved as `.msg` files can be imported one at a time or as a whole folder with its subfolders, which counts as one import and keeps the folder names. An email that is already in the archive is recognized, also when it has no message ID. One without any date gets the date of its file, marked "approximate". Non-delivery reports and mailbox-full notices among these files are left out.
 - Import by path (best for large files on a NAS) or upload. Messages already archived are skipped, even across different PST files and when they have no message ID, as with most sent emails.
 - Emails attached to other emails are saved in full, at any depth, and can be searched. One that is also filed on its own is stored once.
-- News feeds are never imported. Settings holds a list of Outlook folders to leave out (RSS Feeds, MSNBC News, System Access and Dell Calendar to start with) and a button that removes what is already in the archive from them, after confirmation.
+- News feeds are never imported. Settings holds a list of Outlook folders to leave out (RSS Feeds, MSNBC News, System Access, Dell Calendar and four folders in which Outlook keeps empty records of its own, to start with) and a button that removes what is already in the archive from them, after confirmation.
 - Damaged items keep whatever can be read, and are listed for each file on the Import tab.
 - Categories for emails, sticky notes, chats and journal entries. Pasted pictures and documents are saved as normal files next to the original object, signed emails are readable, voice notes are saved as WAV, and links to files kept online are listed.
 - When another copy of an email has something the saved one lacks (a file, an attached email, a link, more text), it is added to the saved email.
@@ -51,22 +51,21 @@ NAS / Docker: `EMAILARCHIVE_TOKEN=<long random value> docker compose up -d` (edi
 ## Security
 Binds to localhost by default; bearer-token auth for network use; mutating requests need a custom header (CSRF); strict CSP, no inline script; all store paths validated against traversal; parameterized SQL and sanitized FTS queries; CSV formula-injection neutralized; destructive actions need confirmation. CI runs tests, `bandit` and `pip-audit`.
 
-## Home and away NAS access (v1.4.2)
-Settings hold two locations. Home is a folder, drive or SMB path. Away is your UGREENlink address
-(for example `https://ug.link/yourid`), the NAS username, and the folder on the NAS. At startup the app
-connects to the home location by itself, and asks how to connect only if it cannot be reached. Until a home location is
-chosen it asks for one, and it never uses this computer's own disk without your say-so. A `\\nas\share` path is more
-dependable than a drive letter. Away mode asks for your password and one-time code each session and never
-stores them. If the chosen location is unreachable, the app warns and asks again.
+## Home and away NAS access (v1.4.3)
+The archive files are in one NAS folder, set in Settings: a folder, drive or `\\nas\share` path. A `\\nas\share` path is
+more dependable than a drive letter. At startup the app connects to it by itself, and asks how to connect only if it
+cannot be reached. Until a folder is chosen it asks for one, and it never uses this computer's own disk without your say-so.
 
-Away mode uses UGREEN's unofficial web file-manager API through the relay. It is slower, can break with a firmware
-update, and needs an account allowed to use the UGOS web UI. WebDAV, below, is the sturdier route.
+### Away from home with Tailscale (recommended)
+Install [Tailscale](https://tailscale.com) on the computer and on the NAS and sign in to the same account on both. The same
+NAS folder then works anywhere, and nothing in Settings has to change. When the connection drops during an import, the app
+keeps trying to save each file for about four minutes. If the import still stops, import the same file again: it
+continues, and nothing is saved twice.
 
-### WebDAV over your VPN (recommended)
-In UGOS: Control Panel, File Service, WebDAV, enable HTTPS (port 5006). Create an account that can reach only the
-archive folder. Connect your VPN, then enter `https://<nas address>:5006/`, the username and the folder in Settings.
-The password is asked each session. If the NAS uses a self-signed certificate, tick the matching box (certificate
-checking is then off, so use it only on your own VPN). The UGREENlink method is deprecated and will be removed.
+### UGREENlink (backup)
+Enter your UGREENlink address (for example `https://ug.link/yourid`), the NAS username and the folder on the NAS. The
+password and one-time code are asked each session and never stored. This uses UGREEN's unofficial web file-manager API
+through the relay. It is slower, can break with a firmware update, and needs an account allowed to use the UGOS web UI.
 
 ## Desktop window
 The Windows app opens in its own native window with file and folder pickers. Run `emailarchive --browser` to
@@ -76,7 +75,7 @@ use a browser tab instead (this is also the automatic fallback if the window can
 Download `EmailArchiveSetup-<version>.exe` from the Releases page and run it (no administrator rights needed).
 Uninstalling keeps your index and settings.
 
-## Known limits (v1.4.2)
+## Known limits (v1.4.3)
 - Mailing-address detection is US-format only. Addresses in bodies are exported as separate entries, not attached to a person.
 - Password-protected PSTs, multi-location storage, EML/MBOX export and moving the whole archive root are not included yet.
 - RTF formatting is converted to text, not rendered.

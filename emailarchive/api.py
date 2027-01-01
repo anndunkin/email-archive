@@ -6,7 +6,7 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, addressbook, cleanup, contacts, db, files, ingest, msg_reader, readable, search as search_mod, style, ugos, update, webdav
+from . import __version__, addressbook, cleanup, contacts, db, files, ingest, msg_reader, readable, search as search_mod, style, ugos, update
 from .backends import BackendError, LocalBackend, ReauthRequired
 from .config import Config
 from .store import Store, StoreError, safe_filename
@@ -167,9 +167,7 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
                 "location": {"connected": state["store"] is not None, "mode": state["mode"], "setup_needed": setup_needed(),
                              "where": state["backend"].describe() if state["backend"] else ""},
                 "remote": {"link": cfg.data.get("remote_link", ""), "username": cfg.data.get("remote_username", ""),
-                           "path": cfg.data.get("remote_path", "")},
-                "webdav": {"url": cfg.data.get("webdav_url", ""), "username": cfg.data.get("webdav_username", ""),
-                           "path": cfg.data.get("webdav_path", ""), "verify_tls": cfg.data.get("webdav_verify_tls", True)}}
+                           "path": cfg.data.get("remote_path", "")}}
 
     def _notice():
         f = cfg.index_path.parent / "index-reset-notice.txt"
@@ -180,37 +178,53 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
         (cfg.index_path.parent / "index-reset-notice.txt").unlink(missing_ok=True)
         return {"ok": True}
 
+    SETTINGS = ("store_root", "remote_link", "remote_username", "remote_path", "my_addresses", "skip_folders")
+
+    def _settings():
+        return {k: str(cfg.store_root) if k == "store_root" else cfg.data.get(k, "") for k in SETTINGS}
+
+    @app.get("/api/settings")
+    def read_settings():
+        """Only the settings: no counting, so the page has them at once, however large the archive is."""
+        return {**_settings(), "index_path": str(cfg.index_path), "setup_needed": setup_needed()}
+
     @app.post("/api/settings")
     def settings(body: dict):
-        kw = {}
-        if "store_root" in body:
-            if not str(body["store_root"]).strip():
-                raise HTTPException(400, "The home location is empty")
-            kw["store_root"] = str(body["store_root"]).strip()
-        if "my_addresses" in body and isinstance(body["my_addresses"], list):
-            kw["my_addresses"] = [str(a) for a in body["my_addresses"]]
-        if "skip_folders" in body and isinstance(body["skip_folders"], list):
-            kw["skip_folders"] = [str(a) for a in body["skip_folders"]]
-        for k in ("remote_link", "remote_username", "remote_path", "webdav_url", "webdav_username", "webdav_path"):
-            if k in body:
-                kw[k] = str(body[k])
-        if "webdav_verify_tls" in body:
-            kw["webdav_verify_tls"] = body["webdav_verify_tls"] is True
-        if kw.get("webdav_url"):
-            webdav._check_url(kw["webdav_url"])
+        """Saves every valid value. What is wrong with the others is in errors, by field; those keep their saved value."""
+        kw, errors = {}, {}
+        for k in SETTINGS:
+            if k not in body:
+                continue
+            if k in ("my_addresses", "skip_folders"):
+                if isinstance(body[k], list):
+                    kw[k] = [str(a) for a in body[k]]
+                else:
+                    errors[k] = "A list is expected"
+            else:
+                kw[k] = str(body[k]).strip()
+        if "store_root" in kw and not kw["store_root"]:
+            errors["store_root"] = "The archive location is empty"
         if kw.get("remote_link"):
-            ugos.alias_from_link(kw["remote_link"])  # validates; raises a 502-mapped error otherwise
-        moved = "store_root" in kw and Path(kw["store_root"]) != cfg.store_root
+            try:
+                ugos.alias_from_link(kw["remote_link"])
+            except BackendError as e:
+                errors["remote_link"] = str(e)
+        moved = bool(kw.get("store_root")) and Path(kw["store_root"]) != cfg.store_root
         if moved and _busy():
-            raise HTTPException(409, "An import is running. Change the archive location after it finishes.")
-        cfg.update(**kw)
+            errors["store_root"] = "An import is running. Change the archive location after it finishes."
+        moved = moved and "store_root" not in errors
+        try:
+            cfg.update(**{k: v for k, v in kw.items() if k not in errors})
+        except OSError as e:
+            raise HTTPException(500, f"The settings could not be saved: {e}")
+        warning = ""
         if moved and state["mode"] in (None, "home"):  # use the new location now, never keep writing to the old one
             state.update(backend=None, store=None, mode=None)
             try:
                 _connect_home()
             except HTTPException as e:
-                return {"ok": True, "warning": e.detail}
-        return {"ok": True}
+                warning = e.detail
+        return {"ok": not errors, "errors": errors, "warning": warning, "settings": _settings()}
 
     # ---- archive location: home network or away ----------------------------------------
     @app.post("/api/location/home")
@@ -238,23 +252,6 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
             raise
         _attach(backend, "away")
         return {"mode": "away", "where": backend.describe()}
-
-    @app.post("/api/location/webdav")
-    def location_webdav(body: dict):
-        url, user, path = (cfg.data.get(k, "") for k in ("webdav_url", "webdav_username", "webdav_path"))
-        if not (url and user):
-            raise HTTPException(400, "Set the WebDAV address and username in Settings first")
-        password = str(body.get("password", ""))
-        if not password:
-            raise HTTPException(400, "Enter your NAS password")
-        backend = webdav.WebDavBackend(url, path, user, password, cfg.data.get("webdav_verify_tls", True))
-        try:
-            backend.check()
-        except Exception:
-            backend.close()
-            raise
-        _attach(backend, "webdav")
-        return {"mode": "webdav", "where": backend.describe()}
 
     @app.post("/api/location/disconnect")
     def location_disconnect():

@@ -1,4 +1,5 @@
 import datetime as dt
+import errno
 import hashlib
 import html
 import json
@@ -83,6 +84,18 @@ def find_source(con, sha256: str):
 GROUP_MESSAGES, GROUP_BYTES, GROUP_SECONDS = 200, 64_000_000, 10
 
 
+# Seconds between tries to save a file. The long ones, four minutes together, are only for a lost connection.
+WRITE_PAUSES = ((0.5, False), (2, False), (5, True), (10, True), (20, True), (30, True), (45, True), (60, True), (70, True))
+LOST_WINERROR = {51, 53, 54, 55, 59, 64, 67, 121, 1203, 1222, 1225, 1231, 1232, 1236, 1237, 1256}
+LOST_ERRNO = {getattr(errno, n) for n in ("ENETDOWN", "ENETUNREACH", "ENETRESET", "ECONNRESET", "ECONNABORTED", "ETIMEDOUT", "EHOSTDOWN",
+                                          "EHOSTUNREACH") if hasattr(errno, n)}
+
+
+def connection_lost(e: OSError) -> bool:
+    """True for errors that mean the NAS cannot be reached right now, such as Wi-Fi that drops."""
+    return getattr(e, "winerror", None) in LOST_WINERROR or e.errno in LOST_ERRNO
+
+
 class GroupWriter:
     """Saves files several at a time. wait() returns when every file handed over so far is on the store."""
 
@@ -92,13 +105,14 @@ class GroupWriter:
         self.pool = ThreadPoolExecutor(n, thread_name_prefix="nas-write") if n > 1 else None
 
     def _write(self, rel, data):
-        for pause in (0.5, 2, None):
+        for pause, lost_only in WRITE_PAUSES:
             try:
                 return self.store.write(rel, data)
-            except OSError:  # a short network hiccup or a file briefly locked by a virus scanner
-                if pause is None:
+            except OSError as e:  # a file briefly locked by a virus scanner, or the connection to the NAS is gone for a while
+                if lost_only and not connection_lost(e):
                     raise
-                time.sleep(pause)
+            time.sleep(pause)
+        return self.store.write(rel, data)
 
     def put(self, rel, data):
         self.bytes += len(data)

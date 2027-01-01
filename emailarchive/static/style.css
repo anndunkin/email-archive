@@ -49,3 +49,4 @@ dialog.wide{width:min(1000px,94vw);max-width:94vw}.msgview iframe{width:100%;hei
 input,textarea{max-width:100%}#jobbar{width:100%}
 @media(max-width:800px){#sourcetable,#checktable,#filetable{display:block;overflow-x:auto}}
 code{overflow-wrap:anywhere}
+.fielderror{display:block;color:#a4262c;font-size:13px}

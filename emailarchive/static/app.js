@@ -20,7 +20,7 @@ let locDialog = null;
 function chooseLocation(note) {
   if (locDialog) return locDialog;
   locDialog = new Promise(async resolve => {
-    const info = await fetch("/api/info", {headers: {"X-Requested-With": "emailarchive", ...(token ? {Authorization: "Bearer " + token} : {})}}).then(r => r.json());
+    const info = await fetch("/api/settings", {headers: {"X-Requested-With": "emailarchive", ...(token ? {Authorization: "Bearer " + token} : {})}}).then(r => r.json());
     const d = el("dialog"), msg = el("p", {className: "warn", textContent: note || ""});
     const finish = ok => { d.close(); d.remove(); locDialog = null; loadInfo().catch(() => {}); resolve(ok); };
     const home = async () => {
@@ -37,29 +37,12 @@ function chooseLocation(note) {
       el("p", {textContent: "No location has been chosen yet. Set your NAS folder in Settings. Otherwise files go on this computer's own disk: " + info.store_root}), msg,
       el("div", {className: "row"}, el("button", {textContent: "Search only", onclick: () => finish(false)}),
         el("button", {textContent: "Use this computer's disk", onclick: local}), el("button", {textContent: "Open Settings", onclick: settings})));
-    const ask = () => d.replaceChildren(el("h3", {textContent: "Are you on your home network?"}),
-      el("p", {textContent: "Home: files are read from " + info.store_root + ". Away: files are reached through your UGREENlink."}), msg,
+    const ask = () => d.replaceChildren(el("h3", {textContent: "How should the app reach your NAS?"}),
+      el("p", {textContent: "NAS folder: " + info.store_root + ". Use this at home, and away from home when Tailscale is connected. UGREENlink is the slower backup."}), msg,
       el("div", {className: "row"}, el("button", {textContent: "Search only", onclick: () => finish(false)}), el("button", {textContent: "Open Settings", onclick: settings}),
-        el("button", {textContent: "Away, on my VPN (WebDAV)", onclick: dav}),
-        el("button", {textContent: "Away, via UGREENlink (old)", onclick: away}), el("button", {textContent: "Yes, at home", onclick: home})));
-    const dav = () => {
-      const w = info.webdav || {};
-      if (!w.url || !w.username) { msg.textContent = "Warning: set the WebDAV address and username in Settings first."; ask(); return; }
-      const pw = el("input", {type: "password", autocomplete: "off"});
-      msg.textContent = note || "";
-      const go = async () => {
-        msg.textContent = "Connecting to " + w.url + "…";
-        try { await post("/api/location/webdav", {password: pw.value}); pw.value = ""; finish(true); }
-        catch (x) { pw.value = ""; msg.textContent = "Warning: " + x.message + " Check that your VPN is connected, then choose again."; ask(); }
-      };
-      d.replaceChildren(el("h3", {textContent: "Sign in to your NAS (WebDAV)"}),
-        el("p", {className: "note", textContent: `User ${w.username} at ${w.url}. Connect your VPN first. Your password is used once and never saved.`}),
-        el("label", {}, "Password", pw), msg,
-        el("div", {className: "row"}, el("button", {textContent: "Back", onclick: () => { msg.textContent = ""; ask(); }}), el("button", {textContent: "Connect", onclick: go})));
-      pw.focus();
-    };
+        el("button", {textContent: "UGREENlink (backup)", onclick: away}), el("button", {textContent: "NAS folder (home or Tailscale)", onclick: home})));
     const away = () => {
-      const r = info.remote || {};
+      const r = {link: info.remote_link, username: info.remote_username, path: info.remote_path};
       if (!r.link || !r.username || !r.path) { msg.textContent = "Warning: set the UGREENlink address, username and NAS folder in Settings first."; ask(); return; }
       const pw = el("input", {type: "password", autocomplete: "off"}), otp = el("input", {inputMode: "numeric", autocomplete: "one-time-code"});
       msg.textContent = note || "";
@@ -74,7 +57,7 @@ function chooseLocation(note) {
       pw.focus();
     };
     d.addEventListener("cancel", e => { e.preventDefault(); finish(false); });
-    document.body.append(d); (info.location.setup_needed ? setup : ask)(); d.showModal();
+    document.body.append(d); (info.setup_needed ? setup : ask)(); d.showModal();
   });
   return locDialog;
 }
@@ -104,19 +87,16 @@ function promptDialog(msg, value) {
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
   document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("active", x === b));
   document.querySelectorAll("main > section").forEach(s => s.hidden = s.id !== "tab-" + b.dataset.tab);
-  if (b.dataset.tab === "import") loadSources(); if (b.dataset.tab === "files") loadFiles(""); if (b.dataset.tab === "addresses") { loadInfo(); loadBook(); } if (b.dataset.tab === "settings") loadInfo();
+  if (b.dataset.tab === "import") loadSources(); if (b.dataset.tab === "files") loadFiles(""); if (b.dataset.tab === "addresses") { loadInfo(); loadBook(); } if (b.dataset.tab === "settings") { loadInfo().catch(() => {}); loadSettings(); }
 });
 async function loadInfo() {
   const i = await api("/api/info");
   $("#updatebox").hidden = !i.update_needed;
   $("#ver").textContent = `v${i.version} · ${i.messages} messages`;
-  $("#loc").textContent = i.location.connected ? ({home: "Home: ", away: "Away: ", webdav: "VPN: "}[i.location.mode] || "") + i.location.where : "No file location";
-  $("#davurl").value = i.webdav.url; $("#davuser").value = i.webdav.username; $("#davpath").value = i.webdav.path; $("#davtls").checked = !i.webdav.verify_tls;
-  $("#remlink").value = i.remote.link; $("#remuser").value = i.remote.username; $("#rempath").value = i.remote.path;
+  $("#loc").textContent = i.location.connected ? ({home: "Home: ", away: "Away: "}[i.location.mode] || "") + i.location.where : "No file location";
   $("#addrinfo").textContent = `${i.contacts.toLocaleString()} contacts from Outlook. ${i.addresses.toLocaleString()} email addresses and ${i.postal.toLocaleString()} mailing addresses seen in emails.`;
-  $("#ncontacts").textContent = i.contacts.toLocaleString(); $("#naddresses").textContent = i.addresses.toLocaleString(); $("#skipfolders").value = i.skip_folders.join("\n");
+  $("#ncontacts").textContent = i.contacts.toLocaleString(); $("#naddresses").textContent = i.addresses.toLocaleString();
   $("#ndeleted").textContent = `Deleted emails that imports skip: ${i.deleted.toLocaleString()}.`; $("#forgetdeleted").hidden = !i.deleted;
-  $("#storeroot").value = i.store_root; $("#indexpath").textContent = i.index_path; $("#myaddr").value = i.my_addresses.join("\n");
   for (const [id, f] of [["csv", "csv"], ["vcf", "vcf"], ["json", "json"]]) $("#dl-" + id).onclick = e => dl(e, `/api/export/addresses.${f}`, `addresses.${f}`);
   for (const f of ["csv", "vcf", "json"]) $("#dl-c" + f).onclick = e => dl(e, `/api/export/contacts.${f}`, `contacts.${f}`);
   $("#dl-style").onclick = e => dl(e, "/api/export/style-corpus.txt", "my-emails.txt");
@@ -333,10 +313,51 @@ $("#verify").onclick = async () => { $("#fileout").textContent = "Verifying…";
 $("#repair").onclick = async () => {
   if (await confirmDialog("Rebuild the search index from the files in the archive? Files are not changed.")) $("#fileout").textContent = JSON.stringify(await post("/api/files/repair", {confirm: true}), null, 2);
 };
-$("#savesettings").onclick = async () => {
-  try { const saved = await post("/api/settings", {store_root: $("#storeroot").value, webdav_url: $("#davurl").value, webdav_username: $("#davuser").value, webdav_path: $("#davpath").value, webdav_verify_tls: !$("#davtls").checked, remote_link: $("#remlink").value, remote_username: $("#remuser").value, remote_path: $("#rempath").value, my_addresses: $("#myaddr").value.split("\n"), skip_folders: $("#skipfolders").value.split("\n")}); $("#settingsmsg").textContent = saved.warning ? "Saved, but: " + saved.warning : "Saved."; loadInfo(); }
-  catch (x) { $("#settingsmsg").textContent = x.message; }
-};
+// Settings boxes. They are filled only from /api/settings, which answers at once, and never while they hold unsaved changes.
+// (Before 1.4.3 they were filled from /api/info. With a large archive its answer could arrive after Save, with the old values.)
+const SETTINGS = {store_root: "#storeroot", remote_link: "#remlink", remote_username: "#remuser", remote_path: "#rempath", my_addresses: "#myaddr", skip_folders: "#skipfolders"};
+const shownSettings = {};  // what each box showed when it was last filled
+let settingsReq = 0;
+const settingText = v => Array.isArray(v) ? v.join("\n") : v || "";
+const changedSettings = () => Object.keys(SETTINGS).filter(k => k in shownSettings && $(SETTINGS[k]).value !== shownSettings[k]);
+function fillSettings(s, sent = {}) {
+  for (const [k, sel] of Object.entries(SETTINGS)) {
+    const box = $(sel), v = settingText(s[k]);
+    if (!(k in shownSettings) ? !box.value : box.value === shownSettings[k] || box.value === sent[k]) { box.value = v; shownSettings[k] = box.value; }
+    else shownSettings[k] = v.replace(/\r\n?/g, "\n");
+  }
+}
+function settingsErrors(errors) {
+  document.querySelectorAll(".fielderror").forEach(x => x.remove());
+  for (const [k, text] of Object.entries(errors)) $(SETTINGS[k]).closest("label").append(el("span", {className: "fielderror", textContent: text}));
+}
+async function loadSettings() {
+  const req = ++settingsReq;
+  try {
+    const s = await api("/api/settings");
+    if (req !== settingsReq) return;  // something newer was loaded or saved meanwhile
+    fillSettings(s); $("#indexpath").textContent = s.index_path; $("#savesettings").disabled = $("#removeskipped").disabled = false;
+  } catch (x) { $("#settingsmsg").textContent = "The settings could not be read: " + x.message; }
+}
+async function saveSettings(keys) {
+  const msg = $("#settingsmsg"), sent = {}, body = {};
+  for (const k of changedSettings().filter(k => !keys || keys.includes(k))) {
+    sent[k] = $(SETTINGS[k]).value; body[k] = ["my_addresses", "skip_folders"].includes(k) ? sent[k].split("\n") : sent[k];
+  }
+  settingsErrors({});
+  if (!Object.keys(body).length) { msg.textContent = "Nothing has changed. These settings are saved."; return true; }
+  msg.textContent = "Saving…"; $("#savesettings").disabled = true; settingsReq++;
+  try {
+    const r = await post("/api/settings", body);
+    for (const k of Object.keys(r.errors)) delete sent[k];  // what was entered stays in the box
+    fillSettings(r.settings, sent); settingsErrors(r.errors);
+    msg.textContent = !r.ok ? "Not everything was saved. See the red text above." : r.warning ? "Saved, but: " + r.warning : "Saved.";
+    loadInfo().catch(() => {});
+    return r.ok;
+  } catch (x) { msg.textContent = "Not saved: " + x.message; return false; }
+  finally { $("#savesettings").disabled = false; }
+}
+$("#savesettings").onclick = () => saveSettings();
 $("#changeloc").onclick = () => chooseLocation("");
 $("#browseroots").onclick = async () => {
   try {
@@ -478,7 +499,7 @@ $("#forgetdeleted").onclick = async () => {
 $("#removeskipped").onclick = async () => {
   const st = $("#removestatus"), b = $("#removeskipped");
   try {
-    await post("/api/settings", {skip_folders: $("#skipfolders").value.split("\n")});
+    if (!await saveSettings(["skip_folders"])) { st.textContent = "The list could not be saved. See the message at the bottom."; return; }
     st.textContent = "Counting…";
     const c = await api("/api/cleanup/folders");
     if (!c.total) { st.textContent = "Nothing from these folders is in the archive."; return; }

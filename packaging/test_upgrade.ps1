@@ -47,6 +47,8 @@ foreach ($f in "dist-list.pst", "pstsdk-submessage.pst", "pstd-inline-cid.pst") 
 $info = Invoke-RestMethod "$url/api/info" -Headers $h
 if ($info.messages -lt 1 -or $info.contacts -lt 1) { throw "nothing was imported" }
 $before = Get-Archive
+$entered = @{remote_link = "https://ug.link/someid"; remote_username = "someone"; remote_path = "/Shared/Mail"}
+Invoke-RestMethod -Method Post "$url/api/settings" -ContentType "application/json" -Body ($entered | ConvertTo-Json) -Headers $h | Out-Null
 Stop-Process $p -Force; Start-Sleep 2
 
 Install-App $new
@@ -54,6 +56,8 @@ $dlls = @(Get-ChildItem "$dir\_internal" -Filter "python3*.dll" | Where-Object N
 $expected = python -c "import sys; print('python%d%d.dll' % sys.version_info[:2])"
 if ($dlls.Count -ne 1 -or $dlls[0].Name -ne $expected) { throw "expected only $expected after the upgrade, found: $($dlls.Name -join ', ')" }
 $p = Start-App $v
+$saved = Invoke-RestMethod "$url/api/settings" -Headers $h
+foreach ($k in $entered.Keys) { if ($saved.$k -ne $entered[$k]) { throw "the setting $k was lost in the upgrade" } }
 if ((Get-Archive) -ne $before) { throw "the archive changed during the upgrade" }
 if ((Invoke-RestMethod "$url/api/info" -Headers $h).update_needed) { throw "the archive update is offered again" }  # done since 1.3.0; it can still be run
 $job = (Invoke-RestMethod -Method Post "$url/api/update" -Headers $h).job

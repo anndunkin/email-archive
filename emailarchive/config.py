@@ -1,6 +1,6 @@
 """Settings: the search index lives locally; message/attachment files live in a
 configurable store root (a local folder, a mapped drive, or a NAS/UNC path)."""
-import json, os, sys
+import json, os, sys, threading
 from pathlib import Path
 
 
@@ -12,31 +12,35 @@ def default_config_dir() -> Path:
     return Path.home() / ".emailarchive"
 
 
+# Folders in which Outlook keeps records of its own. They look like items but hold nothing.
+OUTLOOK_RECORDS = ("GroupsMetadata", "MeContact", "Freebusy Data", "MSNConStream")
+
+
 class Config:
     def __init__(self, config_dir=None):
         self.config_dir = Path(config_dir) if config_dir else default_config_dir()
         self.config_dir.mkdir(parents=True, exist_ok=True)
         self.path = self.config_dir / "config.json"
+        self._lock = threading.Lock()
         self.data = {
             "store_root": str(self.config_dir / "store"),
             "index_path": str(self.config_dir / "index.db"),
             "my_addresses": [],
-            "skip_folders": ["RSS Feeds", "MSNBC News", "System Access", "Dell Calendar"],  # Outlook folders that are never imported
+            "skip_folders": ["RSS Feeds", "MSNBC News", "System Access", "Dell Calendar", *OUTLOOK_RECORDS],  # Outlook folders that are never imported
             "remote_link": "",       # UGREENlink ID or address, e.g. https://ug.link/yourid
             "remote_username": "",
-            "remote_path": "",
-            "webdav_url": "",        # e.g. https://nas.vpn.example:5006/ (reached over your VPN)
-            "webdav_username": "",
-            "webdav_path": "",       # archive folder below the WebDAV address, e.g. EmailArchive
-            "webdav_verify_tls": True,       # archive folder on the NAS as seen through the web file manager
+            "remote_path": "",       # archive folder on the NAS as seen through the web file manager
         }
         if self.path.exists():
-            saved = json.loads(self.path.read_text(encoding="utf-8"))
-            self.data.update(saved)
-            if "skip_folders" in saved:  # names that were new in 1.3.0 and 1.4.1 are added once
-                new = [name for since, name in ((2, "System Access"), (3, "Dell Calendar")) if saved.get("skip_list", 1) < since]
-                self.data["skip_folders"] = list(dict.fromkeys(saved["skip_folders"] + new))
-        self.data["skip_list"] = 3
+            self._take(json.loads(self.path.read_text(encoding="utf-8")))
+        self.data["skip_list"] = 4
+
+    def _take(self, saved: dict):
+        self.data.update({k: v for k, v in saved.items() if not k.startswith("webdav_")})  # WebDAV was removed in 1.4.3
+        if "skip_folders" in saved:  # names that were new in 1.3.0, 1.4.1 and 1.4.3 are added once
+            added = ((2, ("System Access",)), (3, ("Dell Calendar",)), (4, OUTLOOK_RECORDS))
+            new = [name for since, names in added if saved.get("skip_list", 1) < since for name in names]
+            self.data["skip_folders"] = list(dict.fromkeys(saved["skip_folders"] + new))
 
     @property
     def store_root(self) -> Path:
@@ -56,14 +60,25 @@ class Config:
         return [a.lower() for a in self.data.get("my_addresses", [])]
 
     def update(self, **kw):
+        with self._lock:
+            before = dict(self.data)
+            try:
+                self._write(kw)
+            except OSError:
+                self.data = before  # what is shown is always what is in the file
+                raise
+
+    def _write(self, kw):
+        try:  # start from what is in the file, so that a second window never brings old values back
+            self._take(json.loads(self.path.read_text(encoding="utf-8")))
+        except (FileNotFoundError, ValueError):
+            pass
         for k, v in kw.items():
             if k in ("store_root", "index_path"):
                 v = str(v)
             elif k in ("remote_link", "remote_username", "remote_path"):
                 v = str(v).strip()
-            elif k in ("webdav_url", "webdav_username", "webdav_path"):
-                v = str(v).strip()
-            elif k in ("webdav_verify_tls", "allow_local_store"):
+            elif k == "allow_local_store":
                 v = bool(v)
             elif k == "skip_folders":
                 v = list(dict.fromkeys(a.strip() for a in v if a.strip()))
@@ -72,4 +87,8 @@ class Config:
             else:
                 continue
             self.data[k] = v
-        self.path.write_text(json.dumps(self.data, indent=2), encoding="utf-8")
+        tmp = self.path.with_name("config.json.tmp")  # a crash while writing cannot damage the settings
+        tmp.write_text(json.dumps(self.data, indent=2), encoding="utf-8")
+        os.replace(tmp, self.path)
+        if json.loads(self.path.read_text(encoding="utf-8")) != self.data:
+            raise OSError("The settings file does not hold what was saved")

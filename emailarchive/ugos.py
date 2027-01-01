@@ -30,13 +30,15 @@ class UgosError(BackendError):
 
 
 def alias_from_link(link: str) -> str:
-    """Accept 'annugreenlink' or 'https://ug.link/annugreenlink'."""
+    """Accept 'annugreenlink', 'https://ug.link/annugreenlink' or the address the browser shows after signing in,
+    such as 'https://annugreenlink.us3.ug.link/desktop/'."""
     link = (link or "").strip()
-    if "://" in link or "/" in link:
+    if "://" in link or "/" in link or "." in link:
         u = urlparse(link if "://" in link else "https://" + link)
-        link = u.path.strip("/").split("/")[0]
+        host = (u.hostname or "").removeprefix("www.")
+        link = host.split(".")[0] if host.endswith(".ug.link") else u.path.strip("/").split("/")[0] if host == "ug.link" else ""
     if not re.fullmatch(r"[A-Za-z0-9_-]{2,64}", link):
-        raise UgosError("The UGREENlink ID looks invalid")
+        raise UgosError("This is not a UGREENlink address. Enter it as https://ug.link/yourid")
     return link
 
 

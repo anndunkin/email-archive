@@ -22,7 +22,7 @@ def test_default_location_needs_a_choice(tmp_path):
 
 def test_saving_a_location_switches_to_it(client, tmp_path):
     new = tmp_path / "share" / "EmailArchive"
-    assert client.post("/api/settings", json={"store_root": str(new)}).json() == {"ok": True}
+    assert client.post("/api/settings", json={"store_root": str(new)}).json()["ok"]
     loc = client.get("/api/info").json()["location"]
     assert loc["connected"] and loc["where"] == str(new.resolve())
 

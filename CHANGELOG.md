@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.4.3
+
+### Fixed
+- Settings are kept after Save. With a large archive, an answer requested before Save could arrive afterwards and put the old values back into the boxes; saving again then stored them. Settings are now read on their own, at once, and text that is being entered is never replaced.
+- One wrong value no longer prevents the others from being saved. The reason is shown next to the box, and what was entered stays there.
+
+### Changed
+- Away from home the NAS folder works as it does at home when Tailscale is connected, and this is now the recommended way. UGREENlink stays as a backup, and also accepts the address shown in the browser after signing in, such as `https://yourid.us3.ug.link/`.
+- When the connection to the NAS drops during an import, the app keeps trying to save each file for about four minutes before the import stops.
+- Folders in which Outlook keeps empty records of its own ("GroupsMetadata", "MeContact", "Freebusy Data" and "MSNConStream") are added once to the list of folders to leave out.
+
+### Removed
+- WebDAV access.
+
 ## 1.4.2
 
 ### Fixed

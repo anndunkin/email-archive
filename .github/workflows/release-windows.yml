@@ -12,7 +12,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version: "3.14", check-latest: true}
-      - run: pip install -r requirements.txt pyinstaller pytest httpx wsgidav cheroot websocket-client pip-audit
+      - run: pip install -r requirements.txt pyinstaller pytest httpx playwright websocket-client pip-audit
+      - run: python -m playwright install chromium
       - name: Build the PST library with attached-email and contact support
         run: |
           python packaging/libpff/build.py wheels
@@ -122,7 +123,7 @@ jobs:
           Write-Host "installer smoke test passed"
       - name: Upgrade from the previous release
         shell: pwsh
-        run: packaging\test_upgrade.ps1 1.4.0
+        run: packaging\test_upgrade.ps1 1.4.2
       - if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with: {files: "dist-installer/*.exe"}
