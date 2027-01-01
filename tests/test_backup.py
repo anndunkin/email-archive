@@ -120,7 +120,7 @@ def test_connection_lost_while_listing_is_not_a_deletion(cfg, client, full, monk
     real = os.scandir
 
     def lost(path="."):
-        if str(path).startswith(str(cfg.store_root / "attachments")):
+        if str(path).startswith(backup.lp(cfg.store_root / "attachments")):
             e = FileNotFoundError(2, "The network path was not found")
             e.winerror = 53
             raise e
