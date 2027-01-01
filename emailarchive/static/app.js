@@ -547,7 +547,10 @@ async function showBackup() {
   return s;
 }
 async function openBackupTab() {
-  if (!$("#bpath").value) $("#bpath").value = (await api("/api/settings")).backup_folder;
+  if (!$("#bpath").value) {
+    const req = bReq, saved = (await api("/api/settings")).backup_folder;
+    if (req === bReq && !$("#bpath").value) $("#bpath").value = saved;  // never replace what was entered in the meantime
+  }
   if (!bJob && $("#bpath").value) await showBackup(); else if (!bJob) backupButtons(null);
 }
 const B_STEPS = {start: "Starting", recheck: "Looking again at the last files of the backup that did not finish", scan: "Step 1 of 4: listing the archive files", scan_drive: "Step 2 of 4: listing the files on the drive",

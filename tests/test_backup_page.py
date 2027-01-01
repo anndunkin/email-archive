@@ -51,3 +51,22 @@ def test_back_up_check_open_and_clean(browser, server, tmp_path):  # noqa: F811
     expect(page.locator("#binfo")).to_contain_text("Last finished backup")
     page.screenshot(path=str(tmp_path / "wide.png"))
     page.close()
+
+
+def test_a_late_saved_drive_does_not_replace_what_was_entered(browser, server, tmp_path):  # noqa: F811
+    url = server()
+    (tmp_path / "drive").mkdir()
+    page, expect = open_page(browser, url), sync_api.expect
+    held = []
+    page.route("**/api/settings", lambda route: held.append(route))
+    page.click('#tabs button[data-tab="backup"]')
+    page.wait_for_timeout(300)
+    assert held, "the tab did not ask for the saved drive"
+    page.fill("#bpath", str(tmp_path / "drive"))
+    with page.expect_response("**/api/settings"):
+        held[0].continue_()
+    page.wait_for_timeout(300)
+    assert page.input_value("#bpath") == str(tmp_path / "drive")
+    page.click("#bshow")
+    expect(page.locator("#binfo")).to_contain_text("no backup here yet")
+    page.close()

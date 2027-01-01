@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1
+
+### Fixed
+- A drive entered right after opening the Backup tab stays in the box. A late answer with the saved drive could replace it, or empty the box.
+
 ## 1.5.0
 
 ### Added

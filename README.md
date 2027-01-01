@@ -2,7 +2,7 @@
 
 Searchable archive for old email held in Outlook `.pst`, `.ost` and `.msg` files. Python (FastAPI + SQLite FTS5) with a browser UI. Runs as a Windows desktop app or as a Docker service on a NAS. No PHP.
 
-**Current release: v1.5.0**
+**Current release: v1.5.1**
 
 ## How it stores data
 - Search index (`index.db`) and settings live locally (`%APPDATA%\EmailArchive`) for speed.
@@ -86,7 +86,7 @@ use a browser tab instead (this is also the automatic fallback if the window can
 Download `EmailArchiveSetup-<version>.exe` from the Releases page and run it (no administrator rights needed).
 Uninstalling keeps your index and settings.
 
-## Known limits (v1.5.0)
+## Known limits (v1.5.1)
 - A backup is made from the NAS folder, not through UGREENlink. There is no one-click restore; the steps are under Backup.
 - Mailing-address detection is US-format only. Addresses in bodies are exported as separate entries, not attached to a person.
 - Password-protected PSTs, multi-location storage, EML/MBOX export and moving the whole archive root are not included yet.
