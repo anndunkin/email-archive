@@ -6,7 +6,7 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, addressbook, cleanup, contacts, db, files, ingest, msg_reader, readable, search as search_mod, style, ugos, update
+from . import __version__, addressbook, backup, cleanup, contacts, db, files, ingest, msg_reader, readable, search as search_mod, style, ugos, update
 from .backends import BackendError, LocalBackend, ReauthRequired
 from .config import Config
 from .store import Store, StoreError, safe_filename
@@ -15,6 +15,7 @@ STATIC = Path(__file__).parent / "static"
 CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
        "frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 
+READING = ("/api/backup/status", "/api/backup/open", "/api/backup/close", "/api/attachments/open")  # allowed while a backup is open
 UNSAFE_TO_OPEN = set("""exe com bat cmd msi msp scr ps1 psm1 vbs vbe js jse wsf wsh hta jar lnk reg dll cpl msc pif
 appx msix docm xlsm pptm dotm xlam html htm xhtml svg mht mhtml url scf gadget application chm""".split())
 
@@ -75,9 +76,10 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
     token = token if token is not None else os.environ.get("EMAILARCHIVE_TOKEN", "")
     app = FastAPI(title="Email Archive", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     jobs = {}
+    opened = {}  # the backup that is open for reading, if any
 
     def get_con():
-        con = db.connect(cfg.index_path)
+        con = backup.open_readonly(opened["index"]) if opened else db.connect(cfg.index_path)
         try:
             yield con
         finally:
@@ -92,6 +94,10 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
     def _busy():
         return any(j["status"] in ("queued", "hashing", "running") for j in jobs.values())
 
+    def _not_during_backup():
+        if any(j.get("phase") == "backup" and j["status"] == "running" for j in jobs.values()):
+            raise HTTPException(409, "A backup is running. Try again when it is finished, or stop it.")
+
     def _connect_home():
         try:
             backend = LocalBackend(cfg.store_root)
@@ -102,6 +108,8 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
         return {"mode": "home", "where": backend.describe()}
 
     def get_store():
+        if opened:
+            return opened["store"]
         if state["store"] is None:
             raise HTTPException(409, detail={"code": "no_location", "message": "Choose where the archive files are (home network or away)."})
         return state["store"]
@@ -134,6 +142,8 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
                 return JSONResponse({"detail": "Unauthorized"}, status_code=401)
             if request.method not in ("GET", "HEAD") and request.headers.get("x-requested-with") != "emailarchive":
                 return JSONResponse({"detail": "Missing X-Requested-With header"}, status_code=403)
+            if opened and request.method not in ("GET", "HEAD") and request.url.path not in READING:
+                return JSONResponse({"detail": "A backup is open, for reading only. Close it first."}, status_code=409)
         resp = await call_next(request)
         if request.url.path.startswith("/view/"):  # the sandboxed message page has its own, stricter policy
             resp.headers["Content-Security-Policy"] = readable.VIEW_CSP
@@ -163,9 +173,10 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
         c = lambda t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]  # nosec B608 - fixed table names
         return {"version": __version__, "messages": c("messages"), "attachments": c("attachments"),
                 "addresses": c("addresses"), "contacts": c("contacts"), "deleted": c("deleted"), "skip_folders": cfg.data["skip_folders"], "postal": c("postal"), "store_root": str(cfg.store_root),
-                "index_path": str(cfg.index_path), "index_notice": _notice(), "update_needed": update.is_needed(con), "my_addresses": cfg.my_addresses, "auth_required": bool(token),
-                "location": {"connected": state["store"] is not None, "mode": state["mode"], "setup_needed": setup_needed(),
-                             "where": state["backend"].describe() if state["backend"] else ""},
+                "index_path": str(cfg.index_path), "index_notice": _notice(), "update_needed": not opened and update.is_needed(con), "my_addresses": cfg.my_addresses, "auth_required": bool(token),
+                "backup_view": {"folder": opened["folder"], "made": opened["made"]} if opened else None,
+                "location": {"connected": bool(opened) or state["store"] is not None, "mode": "backup" if opened else state["mode"], "setup_needed": setup_needed(),
+                             "where": opened["folder"] if opened else state["backend"].describe() if state["backend"] else ""},
                 "remote": {"link": cfg.data.get("remote_link", ""), "username": cfg.data.get("remote_username", ""),
                            "path": cfg.data.get("remote_path", "")}}
 
@@ -186,7 +197,7 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
     @app.get("/api/settings")
     def read_settings():
         """Only the settings: no counting, so the page has them at once, however large the archive is."""
-        return {**_settings(), "index_path": str(cfg.index_path), "setup_needed": setup_needed()}
+        return {**_settings(), "index_path": str(cfg.index_path), "setup_needed": setup_needed(), "backup_folder": cfg.data["backup_folder"]}
 
     @app.post("/api/settings")
     def settings(body: dict):
@@ -211,7 +222,7 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
                 errors["remote_link"] = str(e)
         moved = bool(kw.get("store_root")) and Path(kw["store_root"]) != cfg.store_root
         if moved and _busy():
-            errors["store_root"] = "An import is running. Change the archive location after it finishes."
+            errors["store_root"] = "An import, update or backup is running. Change the archive location after it finishes."
         moved = moved and "store_root" not in errors
         try:
             cfg.update(**{k: v for k, v in kw.items() if k not in errors})
@@ -292,6 +303,7 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
 
     def start(pst_path, cleanup=None, force=False, display_name=None):
         store = get_store()
+        _not_during_backup()
         if any(j.get("phase") in ("removing", "updating") for j in jobs.values() if j["status"] == "running"):
             raise HTTPException(409, "The archive is being updated. Try again when that is finished.")
         job_id = secrets.token_hex(6)
@@ -331,7 +343,7 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
         if body.get("confirm") is not True:
             raise HTTPException(400, "Removing emails must be confirmed")
         if _busy():
-            raise HTTPException(409, "An import is running. Try again when it is finished.")
+            raise HTTPException(409, "An import, update or backup is running. Try again when it is finished.")
         store, names = get_store(), list(cfg.data["skip_folders"])
         job_id = secrets.token_hex(6)
         jobs[job_id] = {"status": "running", "phase": "removing", "started": time.time(), "done": 0, "total": 0, "step": "files"}
@@ -359,7 +371,7 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
         if body.get("confirm") is not True:
             raise HTTPException(400, "This must be confirmed")
         if _busy():
-            raise HTTPException(409, "An import is running. Try again when it is finished.")
+            raise HTTPException(409, "An import, update or backup is running. Try again when it is finished.")
         db.begin(con)
         n = con.execute("DELETE FROM deleted").rowcount
         con.commit()
@@ -369,7 +381,7 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
     def update_run():
         """Add categories, normal files for pasted pictures and the text of signed emails to what is already saved."""
         if _busy():
-            raise HTTPException(409, "An import is running. Try again when it is finished.")
+            raise HTTPException(409, "An import, update or backup is running. Try again when it is finished.")
         store = get_store()
         job_id = secrets.token_hex(6)
         jobs[job_id] = {"status": "running", "phase": "updating", "started": time.time(), "done": 0, "total": 0, "step": "categories"}
@@ -436,6 +448,88 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
             raise HTTPException(404, "Unknown job")
         jobs[job_id]["stop"] = True
         return {"stopping": True}
+
+    # ---- backup -------------------------------------------------------------------------
+    def _backup_job(work):
+        """Run work(progress, should_stop) in the background, as one job that keeps imports and deletions away."""
+        if _busy():
+            raise HTTPException(409, "An import, update or backup is running. Try again when it is finished.")
+        job_id = secrets.token_hex(6)
+        jobs[job_id] = job = {"status": "running", "phase": "backup", "step": "start", "started": time.time(), "done": 0, "total": 0}
+
+        def run():
+            try:
+                res = work(lambda **kw: job.update(kw), lambda: job.get("stop", False))
+                job.update(status="stopped" if res["stopped"] else "done", backup=res)
+            except Exception as exc:
+                if not isinstance(exc, backup.BackupError):
+                    traceback.print_exc()
+                job.update(status="error", error=str(exc))
+        threading.Thread(target=run, daemon=True).start()
+        return {"job": job_id}
+
+    def _home_root():
+        b = state["backend"]
+        if b is None:
+            raise HTTPException(409, detail={"code": "no_location", "message": "Connect to the archive files first."})
+        if not isinstance(b, LocalBackend):
+            raise HTTPException(400, "A backup needs the NAS folder (home or Tailscale). Choose it with Change location.")
+        return b.root
+
+    def _place(body):
+        try:
+            return backup.location(body.get("path", ""))
+        except backup.BackupError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/backup/status")
+    def backup_status(body: dict):
+        try:
+            return backup.status(body.get("path", ""))
+        except (backup.BackupError, OSError) as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/backup/run")
+    def backup_run(body: dict):
+        root, dest = _home_root(), _place(body)
+        try:
+            backup.check_place(dest, root, cfg.config_dir)
+        except backup.BackupError as e:
+            raise HTTPException(400, str(e))
+        if backup.encryption(dest) != "on" and body.get("not_encrypted") is not True:
+            raise HTTPException(400, detail={"code": "not_encrypted", "message": "This drive does not seem to be encrypted. Anyone who finds it can read your email."})
+        job = _backup_job(lambda progress, stop: backup.Run(root, dest, cfg.index_path, cfg.path, progress, stop).go())
+        cfg.update(backup_folder=str(dest))
+        return job
+
+    @app.post("/api/backup/check")
+    def backup_check(body: dict):
+        dest = _place(body)
+        return _backup_job(lambda progress, stop: {"kind": "check", **backup.check(dest, progress, stop)})
+
+    @app.post("/api/backup/clean")
+    def backup_clean(body: dict):
+        if body.get("confirm") is not True:
+            raise HTTPException(400, "Deletion must be confirmed")
+        root, dest = _home_root(), _place(body)
+        return _backup_job(lambda progress, stop: {"kind": "clean", **backup.clean_up(dest, root, cfg.index_path, progress, stop)})
+
+    @app.post("/api/backup/open")
+    def backup_open(body: dict):
+        if _busy():
+            raise HTTPException(409, "An import, update or backup is running. Try again when it is finished.")
+        try:
+            found = backup.open_backup(body.get("path", ""))
+        except (backup.BackupError, OSError) as e:
+            raise HTTPException(400, str(e))
+        new = {**found, "store": Store(found["backend"])}
+        opened.update(new)
+        return {"folder": found["folder"], "made": found["made"]}
+
+    @app.post("/api/backup/close")
+    def backup_close():
+        opened.clear()
+        return {"ok": True}
 
     # ---- search / read ------------------------------------------------------------------
     @app.get("/api/search")
@@ -535,20 +629,24 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
 
     @app.post("/api/files/rename")
     def rename(body: dict, con=Depends(get_con)):
+        _not_during_backup()
         return {"path": files.rename(con, get_store(), body["path"], body["new_name"])}
 
     @app.post("/api/files/move")
     def move(body: dict, con=Depends(get_con)):
+        _not_during_backup()
         return {"path": files.move(con, get_store(), body["path"], body["destination"])}
 
     @app.post("/api/files/delete")
     def delete(body: dict, con=Depends(get_con)):
+        _not_during_backup()
         return files.delete(con, get_store(), body["path"], confirm=body.get("confirm") is True)
 
     @app.post("/api/files/remove-old-format")
     def remove_old_format(body: dict, con=Depends(get_con)):
         if body.get("confirm") is not True:
             raise HTTPException(400, "Removing old files must be confirmed")
+        _not_during_backup()
         return files.remove_old_format(con, get_store())
 
     @app.post("/api/files/verify")
@@ -560,7 +658,7 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
         if body.get("confirm") is not True:
             raise HTTPException(400, "Repair rebuilds the index and must be confirmed")
         if _busy():
-            raise HTTPException(409, "An import is running. Try again when it is finished.")
+            raise HTTPException(409, "An import, update or backup is running. Try again when it is finished.")
         return files.repair(con, get_store(), cfg.my_addresses)
 
     # ---- address book -------------------------------------------------------------------
@@ -584,7 +682,7 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
         if body.get("confirm") is not True:
             raise HTTPException(400, "Deletion must be confirmed")
         if _busy():
-            raise HTTPException(409, "An import is running. Try again when it is finished.")
+            raise HTTPException(409, "An import, update or backup is running. Try again when it is finished.")
         if not contacts.delete(con, get_store(), str(body.get("id", ""))):
             raise HTTPException(404, "Not found")
         return {"ok": True}

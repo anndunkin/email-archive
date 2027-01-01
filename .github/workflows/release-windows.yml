@@ -96,6 +96,24 @@ jobs:
             if ($f -eq "dist-list.pst" -and $j.result.contacts_new -ne 2) { throw "contacts were not read" }
             if ($f -ne "dist-list.pst" -and $j.result.attached_emails -ne 1) { throw "the attached email was not read" }
           }
+          Write-Host "== backup to a folder, check it, open it without the archive files"
+          $b = Join-Path $env:RUNNER_TEMP "EAbackup"; New-Item -ItemType Directory -Force $b | Out-Null
+          function Invoke-Ea($path, $body) { Invoke-RestMethod -Method Post "http://127.0.0.1:8765/api/$path" -ContentType "application/json" -Body ($body | ConvertTo-Json) -Headers $h }
+          function Wait-Backup($r) {
+            for ($i = 0; $i -lt 120; $i++) { Start-Sleep 1; $j = Invoke-RestMethod "http://127.0.0.1:8765/api/jobs/$($r.job)" -Headers $h; if ($j.status -ne "running") { break } }
+            Write-Host ($j | ConvertTo-Json -Compress -Depth 6)
+            if ($j.status -ne "done" -or $j.backup.problems) { throw "backup job failed" }
+            $j.backup
+          }
+          Write-Host (Invoke-Ea "backup/status" @{path=$b} | ConvertTo-Json -Compress)
+          $r = Wait-Backup (Invoke-Ea "backup/run" @{path=$b; not_encrypted=$true})
+          if (-not $r.copied) { throw "nothing was backed up" }
+          Wait-Backup (Invoke-Ea "backup/check" @{path=$b}) | Out-Null
+          $n = (Invoke-RestMethod http://127.0.0.1:8765/api/info -Headers $h).messages
+          Invoke-Ea "backup/open" @{path=$b} | Out-Null
+          $i = Invoke-RestMethod http://127.0.0.1:8765/api/info -Headers $h
+          if ($i.location.mode -ne "backup" -or $i.messages -ne $n) { throw "the backup did not open" }
+          Invoke-Ea "backup/close" @{} | Out-Null
           Stop-Process $p -Force; Start-Sleep 2
           Test-Window "connected"   # location chosen: must connect by itself
           Set-Content "$data\keepme.txt" "user data"
@@ -123,7 +141,7 @@ jobs:
           Write-Host "installer smoke test passed"
       - name: Upgrade from the previous release
         shell: pwsh
-        run: packaging\test_upgrade.ps1 1.4.2
+        run: packaging\test_upgrade.ps1 1.4.3
       - if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with: {files: "dist-installer/*.exe"}

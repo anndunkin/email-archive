@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.5.0
+
+### Added
+- Backup tab: copies all archive files, the search index and the settings to a drive. Every copy is compared with its original. Later backups copy only what is new or changed, and a backup that was stopped or interrupted continues where it was.
+- Files that were deleted or changed in the archive stay in the backup until you use Clean up, which asks first and looks up every file in the archive once more.
+- Check backup reads everything on the drive again and finds damaged or missing files. The next backup replaces them.
+- Open a backup searches and reads the copy directly from the drive, without the NAS. Nothing in it can be changed.
+- A warning when BitLocker is off on the backup drive, or when the app cannot tell.
+- A backup also reports archive files that are missing or are not what was imported.
+
+### Fixed
+- When the connection to the NAS is lost while something is being deleted, the deletion stops and the search index keeps the item. Windows reports a lost connection much like a missing file, and the app took it for one.
+
+### Changed
+- Deleting many files from a NAS takes fewer requests.
+- Files cannot be renamed, moved or deleted, and imports cannot start, while a backup is running.
+
 ## 1.4.3
 
 ### Fixed

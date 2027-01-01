@@ -29,6 +29,7 @@ class Config:
             "skip_folders": ["RSS Feeds", "MSNBC News", "System Access", "Dell Calendar", *OUTLOOK_RECORDS],  # Outlook folders that are never imported
             "remote_link": "",       # UGREENlink ID or address, e.g. https://ug.link/yourid
             "remote_username": "",
+            "backup_folder": "",     # where the last backup was made
             "remote_path": "",       # archive folder on the NAS as seen through the web file manager
         }
         if self.path.exists():
@@ -76,7 +77,7 @@ class Config:
         for k, v in kw.items():
             if k in ("store_root", "index_path"):
                 v = str(v)
-            elif k in ("remote_link", "remote_username", "remote_path"):
+            elif k in ("remote_link", "remote_username", "remote_path", "backup_folder"):
                 v = str(v).strip()
             elif k == "allow_local_store":
                 v = bool(v)

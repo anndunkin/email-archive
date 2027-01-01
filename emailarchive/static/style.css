@@ -16,7 +16,7 @@ button.danger{background:#a4262c;border-color:#a4262c}label{display:block;margin
 #reader{background:#fff;border:1px solid #d5d9e0;padding:12px;max-height:70vh;overflow:auto}
 #reader pre{white-space:pre-wrap;word-wrap:break-word;font:inherit}
 table{border-collapse:collapse;width:100%;background:#fff}td,th{border-bottom:1px solid #eceef2;padding:6px 8px;text-align:left}
-td.num{text-align:right}.actions{margin:8px 0}pre#jobstatus,pre#fileout{white-space:pre-wrap;overflow:auto;max-height:40vh}
+td.num{text-align:right}.actions{margin:8px 0}pre#jobstatus,pre#fileout,pre#bstatus{white-space:pre-wrap;overflow:auto;max-height:40vh}
 .note{color:#5a6577;font-size:13px}#ver{font-size:12px;color:#9fb0c8}
 dialog{max-width:min(520px,94vw);max-height:90vh;overflow:auto;border:1px solid #888;border-radius:6px}
 dialog .row{display:flex;gap:8px;justify-content:flex-end;position:sticky;bottom:0;background:#fff;padding-top:8px}
@@ -46,7 +46,9 @@ dialog.wide{width:min(1000px,94vw);max-width:94vw}.msgview iframe{width:100%;hei
 #abmode button{background:#fff;color:#1d2433;border-color:#b9c0cc}#abmode button.on{background:#3e5c76;color:#fff;border-color:#3e5c76}
 .tag{display:inline-block;font-size:11px;background:#e3ecf5;color:#1d2d44;border-radius:3px;padding:0 6px}
 .notebox{background:#fff7e0;border:1px solid #e0c36a;padding:8px 12px}
-input,textarea{max-width:100%}#jobbar{width:100%}
+input,textarea{max-width:100%}#jobbar,#bbar{width:100%}
 @media(max-width:800px){#sourcetable,#checktable,#filetable{display:block;overflow-x:auto}}
 code{overflow-wrap:anywhere}
 .fielderror{display:block;color:#a4262c;font-size:13px}
+#bform label{margin-bottom:0}.warnbox{color:#a4262c;font-weight:600}
+button:disabled{opacity:.45;cursor:default}

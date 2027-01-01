@@ -74,8 +74,10 @@ class Store:
         """Delete a file; one that is already gone is fine."""
         try:
             self.delete(rel)
-        except FileNotFoundError:
-            return
+        except FileNotFoundError as e:
+            # Windows also reports a lost network connection this way (error 53). Only 2 and 3 mean that the file is not there.
+            if getattr(e, "winerror", None) not in (None, 2, 3) or not self.backend.reachable():
+                raise StoreError(f"The archive location cannot be reached. Nothing else was deleted. ({e.strerror or e})")
         except StoreError:
             if self.exists(rel):
                 raise

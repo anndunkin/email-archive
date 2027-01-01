@@ -29,17 +29,18 @@ function chooseLocation(note) {
       catch (x) { msg.textContent = "Warning: " + x.message + " Choose again, or fix the path in Settings."; ask(); }
     };
     const settings = () => { finish(false); document.querySelector('#tabs button[data-tab="settings"]').click(); };
+    const openBackup = () => { finish(false); document.querySelector('#tabs button[data-tab="backup"]').click(); };
     const local = async () => {
       try { await post("/api/location/home", {allow_local: true}); finish(true); }
       catch (x) { msg.textContent = "Warning: " + x.message; }
     };
     const setup = () => d.replaceChildren(el("h3", {textContent: "Choose where the archive files go"}),
       el("p", {textContent: "No location has been chosen yet. Set your NAS folder in Settings. Otherwise files go on this computer's own disk: " + info.store_root}), msg,
-      el("div", {className: "row"}, el("button", {textContent: "Search only", onclick: () => finish(false)}),
+      el("div", {className: "row"}, el("button", {textContent: "Search only", onclick: () => finish(false)}), el("button", {textContent: "Open a backup", onclick: openBackup}),
         el("button", {textContent: "Use this computer's disk", onclick: local}), el("button", {textContent: "Open Settings", onclick: settings})));
     const ask = () => d.replaceChildren(el("h3", {textContent: "How should the app reach your NAS?"}),
       el("p", {textContent: "NAS folder: " + info.store_root + ". Use this at home, and away from home when Tailscale is connected. UGREENlink is the slower backup."}), msg,
-      el("div", {className: "row"}, el("button", {textContent: "Search only", onclick: () => finish(false)}), el("button", {textContent: "Open Settings", onclick: settings}),
+      el("div", {className: "row"}, el("button", {textContent: "Search only", onclick: () => finish(false)}), el("button", {textContent: "Open a backup", onclick: openBackup}), el("button", {textContent: "Open Settings", onclick: settings}),
         el("button", {textContent: "UGREENlink (backup)", onclick: away}), el("button", {textContent: "NAS folder (home or Tailscale)", onclick: home})));
     const away = () => {
       const r = {link: info.remote_link, username: info.remote_username, path: info.remote_path};
@@ -87,13 +88,14 @@ function promptDialog(msg, value) {
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
   document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("active", x === b));
   document.querySelectorAll("main > section").forEach(s => s.hidden = s.id !== "tab-" + b.dataset.tab);
-  if (b.dataset.tab === "import") loadSources(); if (b.dataset.tab === "files") loadFiles(""); if (b.dataset.tab === "addresses") { loadInfo(); loadBook(); } if (b.dataset.tab === "settings") { loadInfo().catch(() => {}); loadSettings(); }
+  if (b.dataset.tab === "import") loadSources(); if (b.dataset.tab === "files") loadFiles(""); if (b.dataset.tab === "addresses") { loadInfo(); loadBook(); } if (b.dataset.tab === "backup") openBackupTab().catch(x => alert(x.message)); if (b.dataset.tab === "settings") { loadInfo().catch(() => {}); loadSettings(); }
 });
 async function loadInfo() {
   const i = await api("/api/info");
-  $("#updatebox").hidden = !i.update_needed;
+  $("#updatebox").hidden = !i.update_needed; $("#viewbox").hidden = !i.backup_view; $("#changeloc").hidden = !!i.backup_view;
+  if (i.backup_view) $("#viewtext").textContent = `${i.backup_view.folder}, made ${i.backup_view.made.replace("T", " ").slice(0, 16)}. Nothing in it can be changed.`;
   $("#ver").textContent = `v${i.version} · ${i.messages} messages`;
-  $("#loc").textContent = i.location.connected ? ({home: "Home: ", away: "Away: "}[i.location.mode] || "") + i.location.where : "No file location";
+  $("#loc").textContent = i.location.connected ? ({home: "Home: ", away: "Away: ", backup: "Backup: "}[i.location.mode] || "") + i.location.where : "No file location";
   $("#addrinfo").textContent = `${i.contacts.toLocaleString()} contacts from Outlook. ${i.addresses.toLocaleString()} email addresses and ${i.postal.toLocaleString()} mailing addresses seen in emails.`;
   $("#ncontacts").textContent = i.contacts.toLocaleString(); $("#naddresses").textContent = i.addresses.toLocaleString();
   $("#ndeleted").textContent = `Deleted emails that imports skip: ${i.deleted.toLocaleString()}.`; $("#forgetdeleted").hidden = !i.deleted;
@@ -515,3 +517,82 @@ $("#removeskipped").onclick = async () => {
     }, 1000);
   } catch (x) { st.textContent = x.message; b.disabled = false; }
 };
+
+// ---- backup ----
+const size = n => n < 1073741824 ? fmtSize(n) : (n / 1073741824).toFixed(1) + " GB", when = t => t.replace("T", " ").slice(0, 16);
+let bReq = 0, bJob = null;
+function backupButtons(s) {
+  const busy = !!bJob; $("#brun").disabled = busy;
+  for (const [id, ok] of [["#bcheck", s && s.exists], ["#bopen", s && s.can_open], ["#bclean", s && s.removed]]) $(id).disabled = busy || !ok;
+}
+async function showBackup() {
+  const req = ++bReq, box = $("#binfo"), path = $("#bpath").value.trim();
+  backupButtons(null);
+  if (!path) { box.textContent = "Choose a drive first."; return null; }
+  box.textContent = "Looking at the drive…";
+  let s;
+  try { s = await post("/api/backup/status", {path}); } catch (x) { if (req === bReq) box.replaceChildren(el("p", {className: "warn", textContent: x.message})); return null; }
+  if (req !== bReq) return null;
+  const n = v => v.toLocaleString(), lines = [`Backup folder: ${s.folder}. Free space: ${size(s.free)}.`];
+  if (!s.exists) lines.push("There is no backup here yet.");
+  else {
+    lines.push(s.last ? `Last finished backup: ${when(s.last)}. ${n(s.files)} files, ${size(s.bytes)}.` : `No finished backup yet. ${n(s.files)} files so far, ${size(s.bytes)}.`);
+    if (s.unfinished) lines.push("The latest backup did not finish. Back up now continues it.");
+    lines.push(s.checked ? `Last check without problems: ${when(s.checked)}.` : "Not checked yet.");
+    if (s.removed) lines.push(`Kept although deleted or changed in the archive: ${n(s.removed)} file(s), ${size(s.removed_bytes)}.`);
+  }
+  box.replaceChildren(...lines.map(t => el("div", {textContent: t})), s.encryption === "on" ? el("div", {textContent: "Encryption: BitLocker is on."})
+    : el("div", {className: "warnbox", textContent: s.encryption === "off" ? "Warning: this drive is not encrypted. Anyone who finds it can read your email. Turn on BitLocker for it in Windows first." : "Warning: the app cannot tell whether this drive is encrypted."}));
+  backupButtons(s);
+  return s;
+}
+async function openBackupTab() {
+  if (!$("#bpath").value) $("#bpath").value = (await api("/api/settings")).backup_folder;
+  if (!bJob && $("#bpath").value) await showBackup(); else if (!bJob) backupButtons(null);
+}
+const B_STEPS = {start: "Starting", recheck: "Looking again at the last files of the backup that did not finish", scan: "Step 1 of 4: listing the archive files", scan_drive: "Step 2 of 4: listing the files on the drive",
+  copy: "Step 3 of 4: copying and comparing", compare: "Step 4 of 4: comparing with the search index", index: "Step 4 of 4: copying the search index", index_check: "Checking the search index", check: "Reading and comparing", clean: "Deleting from the backup"};
+function describeBackup(j) {
+  const n = v => Number(v || 0).toLocaleString(), lines = [], r = j.backup;
+  if (j.status === "running") {
+    lines.push(`${B_STEPS[j.step] || "Working"}${j.total ? `: ${j.step === "index" ? Math.floor(100 * j.done / j.total) + "%" : `${n(j.done)} of ${n(j.total)} files`}` : j.done ? `: ${n(j.done)} files` : "…"}`);
+    if (j.bytes) lines.push(size(j.bytes));
+    lines.push("Elapsed " + fmtTime(j.elapsed)); if (j.stop) lines.push("Stopping…");
+  } else if (j.status === "error") lines.push("Error: " + j.error);
+  else if (r.kind === "check") lines.push(r.stopped ? `Stopped after ${n(r.checked)} of ${n(r.total)} files.` : r.problems ? `${n(r.checked)} files checked. Problems: ${n(r.problems)}. Back up again to replace damaged files.` : `All ${n(r.checked)} files and the search index are good.`);
+  else if (r.kind === "clean") lines.push(`${r.stopped ? "Stopped. " : ""}Deleted from the backup: ${n(r.deleted)} file(s), ${size(r.bytes)}.` + (r.kept ? ` Kept because the archive still uses them: ${n(r.kept)}.` : ""));
+  else if (r.stopped) lines.push(`Stopped. ${n(r.copied)} files were copied. Back up now continues from there.`);
+  else lines.push(`Backup finished. ${n(r.copied)} of ${n(r.total)} files were new or changed (${size(r.bytes)}).` + (r.removed_kept ? ` Kept although deleted from the archive: ${n(r.removed_kept)}.` : ""), r.problems ? `Problems: ${n(r.problems)}. See the list.` : "Every copy matches its original.");
+  if (r && r.problem_list && r.problem_list.length) lines.push("", ...r.problem_list.map(p => `${p.path}: ${p.error}`), r.problems > r.problem_list.length ? `and ${n(r.problems - r.problem_list.length)} more` : "");
+  return lines.join("\n");
+}
+async function runBackupJob(url, body) {
+  const st = $("#bstatus"), bar = $("#bbar"), stop = $("#bstop");
+  let r; try { r = await post(url, body); } catch (x) { st.textContent = x.message; return; }
+  bJob = r.job; backupButtons(null); stop.hidden = bar.hidden = stop.disabled = false; bar.removeAttribute("value"); st.textContent = "Starting…";
+  stop.onclick = async () => { stop.disabled = true; try { await post(`/api/jobs/${r.job}/stop`, {}); } catch (x) { stop.disabled = false; alert(x.message); } };
+  const t = setInterval(async () => {
+    let j; try { j = await api("/api/jobs/" + r.job); } catch (x) { return; }
+    if (bJob !== r.job) return;
+    st.textContent = describeBackup(j);
+    if (j.total) bar.value = 100 * j.done / j.total; else bar.removeAttribute("value");
+    if (j.status !== "running") { clearInterval(t); bJob = null; stop.hidden = bar.hidden = true; showBackup(); }
+  }, 1000);
+}
+$("#bform").onsubmit = e => { e.preventDefault(); showBackup(); };
+$("#bpath").oninput = () => { bReq++; $("#binfo").textContent = ""; backupButtons(null); };
+$("#brun").onclick = async () => {
+  const s = await showBackup(); if (!s) return;
+  if (s.encryption !== "on" && !await confirmDialog((s.encryption === "off" ? "This drive is not encrypted." : "The app cannot tell whether this drive is encrypted.") + " Anyone who finds an unencrypted drive can read all of your email. Back up to it anyway?")) return;
+  runBackupJob("/api/backup/run", {path: s.folder, not_encrypted: s.encryption !== "on"});
+};
+$("#bcheck").onclick = () => runBackupJob("/api/backup/check", {path: $("#bpath").value.trim()});
+$("#bclean").onclick = async () => {
+  const s = await showBackup(); if (!s || !s.removed) return;
+  if (await confirmDialog(`Delete ${s.removed.toLocaleString()} file(s) (${size(s.removed_bytes)}) from the backup in ${s.folder}? They were deleted or replaced in the archive, so this may be the only copy. This cannot be undone.`)) runBackupJob("/api/backup/clean", {path: s.folder, confirm: true});
+};
+function clearShown() { $("#results").replaceChildren(); $("#count").textContent = ""; $("#reader").textContent = "Select a message."; }
+$("#bopen").onclick = async () => {
+  try { await post("/api/backup/open", {path: $("#bpath").value.trim()}); clearShown(); await loadInfo(); document.querySelector('#tabs button[data-tab="search"]').click(); } catch (x) { alert(x.message); }
+};
+$("#viewclose").onclick = async () => { try { await post("/api/backup/close", {}); clearShown(); await loadInfo(); document.querySelector('#tabs button[data-tab="search"]').click(); } catch (x) { alert(x.message); } };

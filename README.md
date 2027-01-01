@@ -2,7 +2,7 @@
 
 Searchable archive for old email held in Outlook `.pst`, `.ost` and `.msg` files. Python (FastAPI + SQLite FTS5) with a browser UI. Runs as a Windows desktop app or as a Docker service on a NAS. No PHP.
 
-**Current release: v1.4.3**
+**Current release: v1.5.0**
 
 ## How it stores data
 - Search index (`index.db`) and settings live locally (`%APPDATA%\EmailArchive`) for speed.
@@ -48,6 +48,17 @@ The two library steps add attached emails and complete contact details. Without 
 
 NAS / Docker: `EMAILARCHIVE_TOKEN=<long random value> docker compose up -d` (edit the volume paths in `docker-compose.yml`). The server refuses to listen on a network address without a token. Put it behind HTTPS (reverse proxy) if reachable beyond your LAN.
 
+## Backup
+The Backup tab copies the archive files, the search index and the settings to `Email Archive Backup` on a drive you choose.
+- Use an NTFS or exFAT drive. FAT32 is refused because it cannot hold a large index. NTFS needs less room, as the archive has many small files.
+- Turn on BitLocker for the drive in Windows first. The app warns when it is off, and never changes encryption itself. Keep the recovery key away from the drive.
+- Each file is copied, read back and compared with its original by SHA-256. `backup.db` on the drive lists every file with its checksum.
+- Later backups copy only new and changed files. Deleted files stay in `files`, earlier versions of changed files go to `older versions`, until Clean up. Deleted emails are no longer in the index, so open them from `files\messages`.
+- If a folder on the NAS cannot be listed, the backup stops; nothing is taken for deleted.
+- Check backup reads the whole drive again. Disconnect and reconnect the drive first, so that Windows reads from the drive and not from memory.
+- Open this backup works on any computer with the app and does not write to the drive.
+- To restore: copy the folders inside `files` to the new archive folder, set it in Settings, close the app and copy `index.db` to `%APPDATA%\EmailArchive` (or use Repair index instead).
+
 ## Security
 Binds to localhost by default; bearer-token auth for network use; mutating requests need a custom header (CSRF); strict CSP, no inline script; all store paths validated against traversal; parameterized SQL and sanitized FTS queries; CSV formula-injection neutralized; destructive actions need confirmation. CI runs tests, `bandit` and `pip-audit`.
 
@@ -75,7 +86,8 @@ use a browser tab instead (this is also the automatic fallback if the window can
 Download `EmailArchiveSetup-<version>.exe` from the Releases page and run it (no administrator rights needed).
 Uninstalling keeps your index and settings.
 
-## Known limits (v1.4.3)
+## Known limits (v1.5.0)
+- A backup is made from the NAS folder, not through UGREENlink. There is no one-click restore; the steps are under Backup.
 - Mailing-address detection is US-format only. Addresses in bodies are exported as separate entries, not attached to a person.
 - Password-protected PSTs, multi-location storage, EML/MBOX export and moving the whole archive root are not included yet.
 - RTF formatting is converted to text, not rendered.

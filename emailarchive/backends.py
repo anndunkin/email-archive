@@ -67,12 +67,7 @@ class LocalBackend:
         return self._p(rel).read_bytes()
 
     def write(self, rel, data: bytes):
-        folder, _, name = rel.rpartition("/")
-        if name in ("", ".", ".."):
-            raise BackendError("Invalid file name")
-        if folder not in self._folders:
-            self._folders[folder] = self._p(folder)
-        p = self._folders[folder] / name
+        p = self._in_folder(rel)
         tmp = p.with_name(p.name + ".tmp")
         try:
             f = open(tmp, "wb")
@@ -101,8 +96,25 @@ class LocalBackend:
                 out.append(Entry(e.name, is_dir, 0 if is_dir else st.st_size, st.st_mtime))
         return out
 
+    def reachable(self) -> bool:
+        try:
+            with os.scandir(self.root) as it:
+                next(it, None)
+            return True
+        except OSError:
+            return False
+
+    def _in_folder(self, rel) -> Path:
+        """The path of a file, with its folder checked once: each check costs a NAS several requests."""
+        folder, _, name = rel.rpartition("/")
+        if name in ("", ".", ".."):
+            raise BackendError("Invalid file name")
+        if folder not in self._folders:
+            self._folders[folder] = self._p(folder)
+        return self._folders[folder] / name
+
     def delete(self, rel):
-        self._p(rel).unlink()
+        self._in_folder(rel).unlink()
 
     def move(self, src, dst):
         d = self._p(dst)
