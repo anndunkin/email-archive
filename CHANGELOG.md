@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.2
+
+### Security
+- The app answers only to its own address (127.0.0.1 or localhost). Before, a web page opened while the app was running could have used DNS rebinding to read the archive.
+- Requests started by other web pages are refused. One could have made the folder picker open a network location of its choice.
+- On a server (Docker/NAS), set `EMAILARCHIVE_ALLOWED_HOSTS` to the names or addresses you open it with. Others are refused.
+
+### Changed
+- Every build uses the package versions listed in `constraints.txt`. The test workflow can only read the repository.
+
 ## 1.5.1
 
 ### Fixed

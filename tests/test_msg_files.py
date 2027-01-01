@@ -244,7 +244,7 @@ def test_screens(tmp_path):
     (tmp_path / "none").mkdir()
     cfg = Config(tmp_path / "cfg")
     cfg.update(store_root=tmp_path / "s")
-    c = TestClient(create_app(cfg, token=""), base_url="http://127.0.0.1")
+    c = TestClient(create_app(cfg, token=""), base_url="http://127.0.0.1:8765")
     assert c.post("/api/location/home", json={"allow_local": True}, headers=H).status_code == 200
 
     def run(path, body):

@@ -16,7 +16,7 @@ def cfg(tmp_path):
 
 @pytest.fixture
 def client(cfg):
-    c = TestClient(create_app(cfg, token=""))
+    c = TestClient(create_app(cfg, token=""), base_url="http://127.0.0.1:8765")
     c.headers.update({"X-Requested-With": "emailarchive"})
     assert c.post("/api/location/home").status_code == 200
     return c

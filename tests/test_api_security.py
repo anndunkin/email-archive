@@ -47,13 +47,13 @@ def test_rejects_non_pst_path(client):
 
 
 def test_csrf_header_required(cfg):
-    c = TestClient(create_app(cfg, token=""))
+    c = TestClient(create_app(cfg, token=""), base_url="http://127.0.0.1:8765")
     assert c.post("/api/files/verify", json={}).status_code == 403
     assert c.get("/api/info").status_code == 200
 
 
 def test_token_auth(cfg):
-    c = TestClient(create_app(cfg, token="s3cret"), headers={"X-Requested-With": "emailarchive"})
+    c = TestClient(create_app(cfg, token="s3cret"), base_url="http://127.0.0.1:8765", headers={"X-Requested-With": "emailarchive"})
     assert c.get("/api/info").status_code == 401
     assert c.get("/api/info", headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert c.get("/api/info", headers={"Authorization": "Bearer s3cret"}).status_code == 200
@@ -117,3 +117,38 @@ def test_refuses_network_bind_without_token(monkeypatch):
     monkeypatch.delenv("EMAILARCHIVE_TOKEN", raising=False)
     with pytest.raises(SystemExit):
         main(["--host", "0.0.0.0", "--no-browser"])
+
+
+def test_other_host_names_are_refused(client):
+    """DNS rebinding: a web page that points its own name at this computer must get nothing."""
+    for host in ("evil.example:8765", "evil.example", "127.0.0.1.evil.example:8765", "localhost.evil.example", "testserver", "", "[::2]:8765"):
+        h = {"Host": host}
+        for path in ("/", "/static/app.js", "/api/info", "/api/search", "/api/localfs", "/view/x"):
+            assert client.get(path, headers=h).status_code == 400, (host, path)
+        assert client.post("/api/sources/check", json={"path": str(FX)}, headers=h).status_code == 400
+        assert client.post("/api/files/verify", json={}, headers=h).status_code == 400
+    for host in ("127.0.0.1:8765", "localhost:8765", "LOCALHOST", "[::1]:8765"):
+        assert client.get("/api/info", headers={"Host": host}).status_code == 200, host
+
+
+def test_server_names_come_from_a_setting(cfg, monkeypatch):
+    import pytest
+    monkeypatch.setenv("EMAILARCHIVE_ALLOWED_HOSTS", "nas.local, 192.168.1.20:8765")
+    c = TestClient(create_app(cfg, token="s3cret"), base_url="http://nas.local:8765", headers={"Authorization": "Bearer s3cret"})
+    assert c.get("/api/info").status_code == 200
+    assert c.get("/api/info", headers={"Host": "192.168.1.20:8765"}).status_code == 200
+    assert c.get("/api/info", headers={"Host": "other.local:8765"}).status_code == 400
+    assert c.get("/api/info", headers={"Authorization": ""}).status_code == 401
+    monkeypatch.setenv("EMAILARCHIVE_ALLOWED_HOSTS", "*")
+    with pytest.raises(ValueError):
+        create_app(cfg, token="s3cret")
+
+
+def test_requests_started_by_other_web_pages_are_refused(client):
+    for site in ("cross-site", "same-site"):
+        h = {"Sec-Fetch-Site": site}
+        assert client.get("/api/localfs", params={"path": str(FX)}, headers=h).status_code == 403
+        assert client.get("/view/x", headers=h).status_code == 403
+        assert client.get("/", headers=h).status_code == 200
+    for site in ("same-origin", "none"):
+        assert client.get("/api/info", headers={"Sec-Fetch-Site": site}).status_code == 200

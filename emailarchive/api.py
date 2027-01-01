@@ -20,6 +20,25 @@ UNSAFE_TO_OPEN = set("""exe com bat cmd msi msp scr ps1 psm1 vbs vbe js jse wsf 
 appx msix docm xlsm pptm dotm xlam html htm xhtml svg mht mhtml url scf gadget application chm""".split())
 
 
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def host_name(value: str) -> str:
+    """The name in a Host header, without the port."""
+    value = value.strip().lower()
+    if value.startswith("["):
+        return value[1:].split("]", 1)[0]
+    return value.rsplit(":", 1)[0] if value.count(":") == 1 else value
+
+
+def allowed_hosts() -> set:
+    """Names under which the app answers: this computer, and for a server the names in EMAILARCHIVE_ALLOWED_HOSTS."""
+    extra = {host_name(h) for h in os.environ.get("EMAILARCHIVE_ALLOWED_HOSTS", "").split(",") if h.strip()}
+    if any("*" in h for h in extra):
+        raise ValueError("EMAILARCHIVE_ALLOWED_HOSTS needs full names or addresses, without *")
+    return {*LOCAL_HOSTS, *extra}
+
+
 MAIL_FILES = (".pst", ".ost", ".msg")
 
 
@@ -75,6 +94,7 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
     cfg = config or Config()
     token = token if token is not None else os.environ.get("EMAILARCHIVE_TOKEN", "")
     app = FastAPI(title="Email Archive", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
+    hosts = allowed_hosts()
     jobs = {}
     opened = {}  # the backup that is open for reading, if any
 
@@ -137,6 +157,12 @@ def create_app(config: Config = None, token: str = None) -> FastAPI:
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
+        # A web page can point its own name at this computer (DNS rebinding) and would then count as the app's own page.
+        if host_name(request.headers.get("host", "")) not in hosts:
+            return JSONResponse({"detail": "This address is not allowed. On a server, add it to EMAILARCHIVE_ALLOWED_HOSTS."}, status_code=400)
+        # Other web pages may not even start a request here: listing a folder can make Windows sign in to another computer.
+        if request.url.path.startswith(("/api/", "/view/")) and request.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
+            return JSONResponse({"detail": "Requests from other web pages are refused."}, status_code=403)
         if request.url.path.startswith("/api/"):
             if token and not secrets.compare_digest(request.headers.get("authorization", ""), f"Bearer {token}"):
                 return JSONResponse({"detail": "Unauthorized"}, status_code=401)

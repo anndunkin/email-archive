@@ -5,7 +5,7 @@ from emailarchive.config import Config
 
 
 def make(cfg):
-    c = TestClient(create_app(cfg, token=""))
+    c = TestClient(create_app(cfg, token=""), base_url="http://127.0.0.1:8765")
     c.headers.update({"X-Requested-With": "emailarchive"})
     return c
 

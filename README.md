@@ -2,7 +2,7 @@
 
 Searchable archive for old email held in Outlook `.pst`, `.ost` and `.msg` files. Python (FastAPI + SQLite FTS5) with a browser UI. Runs as a Windows desktop app or as a Docker service on a NAS. No PHP.
 
-**Current release: v1.5.1**
+**Current release: v1.5.2**
 
 ## How it stores data
 - Search index (`index.db`) and settings live locally (`%APPDATA%\EmailArchive`) for speed.
@@ -46,7 +46,7 @@ python -m emailarchive            # http://127.0.0.1:8765
 ```
 The two library steps add attached emails and complete contact details. Without them the app still runs, but attached emails are only listed by name and custom contact fields (including email addresses) are missing.
 
-NAS / Docker: `EMAILARCHIVE_TOKEN=<long random value> docker compose up -d` (edit the volume paths in `docker-compose.yml`). The server refuses to listen on a network address without a token. Put it behind HTTPS (reverse proxy) if reachable beyond your LAN.
+NAS / Docker: `EMAILARCHIVE_TOKEN=<long random value> EMAILARCHIVE_ALLOWED_HOSTS=<names or addresses you open it with, separated by commas> docker compose up -d` (edit the volume paths in `docker-compose.yml`). The server refuses to listen on a network address without a token. Put it behind HTTPS (reverse proxy) if reachable beyond your LAN.
 
 ## Backup
 The Backup tab copies the archive files, the search index and the settings to `Email Archive Backup` on a drive you choose.
@@ -60,7 +60,7 @@ The Backup tab copies the archive files, the search index and the settings to `E
 - To restore: copy the folders inside `files` to the new archive folder, set it in Settings, close the app and copy `index.db` to `%APPDATA%\EmailArchive` (or use Repair index instead).
 
 ## Security
-Binds to localhost by default; bearer-token auth for network use; mutating requests need a custom header (CSRF); strict CSP, no inline script; all store paths validated against traversal; parameterized SQL and sanitized FTS queries; CSV formula-injection neutralized; destructive actions need confirmation. CI runs tests, `bandit` and `pip-audit`.
+Binds to localhost by default; answers only to its own address (DNS rebinding) and refuses requests started by other web pages; bearer-token auth for network use; mutating requests need a custom header (CSRF); strict CSP, no inline script; all store paths validated against traversal; parameterized SQL and sanitized FTS queries; CSV formula-injection neutralized; destructive actions need confirmation. CI runs tests, `bandit` and `pip-audit`.
 
 ## Home and away NAS access (v1.4.3)
 The archive files are in one NAS folder, set in Settings: a folder, drive or `\\nas\share` path. A `\\nas\share` path is
@@ -86,7 +86,7 @@ use a browser tab instead (this is also the automatic fallback if the window can
 Download `EmailArchiveSetup-<version>.exe` from the Releases page and run it (no administrator rights needed).
 Uninstalling keeps your index and settings.
 
-## Known limits (v1.5.1)
+## Known limits (v1.5.2)
 - A backup is made from the NAS folder, not through UGREENlink. There is no one-click restore; the steps are under Backup.
 - Mailing-address detection is US-format only. Addresses in bodies are exported as separate entries, not attached to a person.
 - Password-protected PSTs, multi-location storage, EML/MBOX export and moving the whole archive root are not included yet.
@@ -95,6 +95,7 @@ Uninstalling keeps your index and settings.
 
 ## Development
 Releases and the Docker image use Python 3.14. Python 3.13 no longer gets Windows builds, so its security fixes would not reach the installer.
+`constraints.txt` fixes the version of every package in the builds. To update: `uv pip compile --universal --python-version 3.14 --upgrade --no-emit-package pip requirements-dev.txt packaging/requirements-build.txt -o constraints.txt`.
 ```
 pip install -r requirements-dev.txt
 python -m pytest -q

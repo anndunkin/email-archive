@@ -4,6 +4,7 @@ services:
     ports: ["8765:8765"]
     environment:
       EMAILARCHIVE_TOKEN: "${EMAILARCHIVE_TOKEN:?set a long random token}"
+      EMAILARCHIVE_ALLOWED_HOSTS: "${EMAILARCHIVE_ALLOWED_HOSTS:?names or addresses you open it with, such as nas.local,192.168.1.20}"
     volumes:
       - ./config:/data/config        # search index and settings (keep on fast local disk)
       - /volume1/emailarchive:/data/store   # NAS folder for messages and attachments

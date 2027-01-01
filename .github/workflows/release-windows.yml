@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version: "3.14", check-latest: true}
-      - run: pip install -r requirements.txt pyinstaller pytest httpx playwright websocket-client pip-audit
+      - run: pip install -r requirements.txt pyinstaller pytest httpx playwright websocket-client pip-audit -c constraints.txt
       - run: python -m playwright install chromium
       - name: Build the PST library with attached-email and contact support
         run: |
@@ -96,6 +96,9 @@ jobs:
             if ($f -eq "dist-list.pst" -and $j.result.contacts_new -ne 2) { throw "contacts were not read" }
             if ($f -ne "dist-list.pst" -and $j.result.attached_emails -ne 1) { throw "the attached email was not read" }
           }
+          Write-Host "== other host names are refused"
+          $r = Invoke-WebRequest http://127.0.0.1:8765/api/info -Headers @{"X-Requested-With"="emailarchive"; "Host"="evil.example:8765"} -SkipHttpErrorCheck
+          if ($r.StatusCode -ne 400) { throw "a foreign host name was answered with $($r.StatusCode)" }
           Write-Host "== backup to a folder, check it, open it without the archive files"
           $b = Join-Path $env:RUNNER_TEMP "EAbackup"; New-Item -ItemType Directory -Force $b | Out-Null
           function Invoke-Ea($path, $body) { Invoke-RestMethod -Method Post "http://127.0.0.1:8765/api/$path" -ContentType "application/json" -Body ($body | ConvertTo-Json) -Headers $h }
@@ -141,7 +144,7 @@ jobs:
           Write-Host "installer smoke test passed"
       - name: Upgrade from the previous release
         shell: pwsh
-        run: packaging\test_upgrade.ps1 1.4.3
+        run: packaging\test_upgrade.ps1 1.5.1
       - if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with: {files: "dist-installer/*.exe"}

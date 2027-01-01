@@ -22,7 +22,7 @@ def rclient(tmp_path, nas, monkeypatch):
     cfg = Config(tmp_path / "cfg")
     cfg.update(store_root=tmp_path / "unreachable-home", my_addresses=["fixture@example.test"],
                remote_link="https://ug.link/annugreenlink", remote_username="NASADMIN", remote_path="/Shared/Mail")
-    c = TestClient(create_app(cfg, token=""))
+    c = TestClient(create_app(cfg, token=""), base_url="http://127.0.0.1:8765")
     c.headers.update({"X-Requested-With": "emailarchive"})
     c.cfg = cfg
     return c
